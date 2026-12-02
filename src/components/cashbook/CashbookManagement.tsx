@@ -2,7 +2,9 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { apiClient } from "@/lib/apiConfig";
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
 import {
   CashbookCategory,
   CashbookEntry,
@@ -44,6 +46,7 @@ const fieldClassName =
 
 export default function CashbookManagement() {
   const { user } = useAuth();
+  const { currentBranchId } = useBranch();
   const canManageCashbook = user?.role === "ADMIN" || user?.role === "MANAGER";
   const now = new Date();
   const [from, setFrom] = useState(
@@ -86,28 +89,44 @@ export default function CashbookManagement() {
     }
 
     const loadCashbook = async () => {
-      setCashbook(null);
-      setIsLoading(true);
+      const params = new URLSearchParams();
+      if (typeFilter) params.append("type", typeFilter);
+      if (from) params.append("from", from);
+      if (to) params.append("to", to);
+      const query = params.toString();
+      const cached = apiClient.getCached<CashbookListResponse>(
+        withBranchQuery(`${API_ENDPOINTS.CASHBOOK.LIST}${query ? `?${query}` : ""}`, currentBranchId)
+      );
+      if (cached) {
+        setCashbook(cached);
+        setIsLoading(false);
+      } else {
+        setCashbook(null);
+        setIsLoading(true);
+      }
       setError(null);
       try {
         const response = await apiClient.cashbook.getEntries({
           type: typeFilter || undefined,
           from: from || undefined,
           to: to || undefined,
+          branchId: currentBranchId,
         });
         if (!isMounted) return;
         if (response.success && response.data) {
           setCashbook(response.data);
-        } else {
+        } else if (!cached) {
           setError(response.error || "Không thể tải sổ thu chi.");
         }
       } catch (loadError) {
         if (!isMounted) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : "Đã xảy ra lỗi khi tải sổ thu chi."
-        );
+        if (!cached) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Đã xảy ra lỗi khi tải sổ thu chi."
+          );
+        }
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -117,7 +136,7 @@ export default function CashbookManagement() {
     return () => {
       isMounted = false;
     };
-  }, [canManageCashbook, from, to, typeFilter, reloadKey]);
+  }, [canManageCashbook, currentBranchId, from, to, typeFilter, reloadKey]);
 
   const handleTypeChange = (nextType: CashbookType) => {
     setFormType(nextType);
@@ -238,9 +257,9 @@ export default function CashbookManagement() {
         <span className="block text-sm font-semibold text-gray-800 dark:text-white/90">
           {entry.description}
         </span>
-        {entry.note && (
-          <span className="mt-1 block max-w-md truncate text-xs font-normal text-gray-500 dark:text-gray-400" title={entry.note}>
-            {entry.note}
+        {(entry.note || entry.branchName || entry.branchId) && (
+          <span className="mt-1 block max-w-md truncate text-xs font-normal text-gray-500 dark:text-gray-400" title={entry.note || undefined}>
+            {[entry.branchName || entry.branchId, entry.note].filter(Boolean).join(" · ")}
           </span>
         )}
       </TableCell>
@@ -254,6 +273,7 @@ export default function CashbookManagement() {
 
   return (
     <div className="space-y-6">
+      <ActiveBranchBanner scopeLabel="Sổ thu chi" />
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-3">
         {[
           {

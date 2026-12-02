@@ -8,7 +8,9 @@ import viLocale from "@fullcalendar/core/locales/vi";
 
 import { useModal } from "@/hooks/useModal";
 import { Modal } from "@/components/ui/modal";
-import { apiClient } from "@/lib/apiConfig";
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import type { CalendarEvent as ApiCalendarEvent } from "@/type/interface";
 import {
   EventInput,
   DateSelectArg,
@@ -22,6 +24,7 @@ interface CalendarEvent extends EventInput {
 }
 
 const Calendar: React.FC = () => {
+  const { currentBranchId } = useBranch();
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [eventTitle, setEventTitle] = useState("");
   const [eventStartDate, setEventStartDate] = useState("");
@@ -47,16 +50,15 @@ const Calendar: React.FC = () => {
   }, []);
 
   const fetchEvents = useCallback(async (from?: string, to?: string) => {
-    try {
-      setIsLoadingEvents(true);
-      const now = new Date();
-      const start = from || new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-      const end = to || new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
-      const response = await apiClient.calendar.getCalendar(start, end);
-      if (!response.success || !response.data) {
-        throw new Error(response.error || "Không thể tải lịch làm.");
-      }
-      const mappedEvents = response.data.map((item) => ({
+    const now = new Date();
+    const start = from || new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
+    const end = to || new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+    const query = new URLSearchParams({ from: start, to: end }).toString();
+    const cached = apiClient.getCached<ApiCalendarEvent[]>(
+      withBranchQuery(`${API_ENDPOINTS.CALENDAR.LIST}?${query}`, currentBranchId)
+    );
+    const mapEvents = (items: ApiCalendarEvent[]) =>
+      items.map((item) => ({
         id: String(item.id),
         title: item.title,
         start: item.start,
@@ -66,14 +68,29 @@ const Calendar: React.FC = () => {
           calendar: item.extendedProps?.calendar || item.calendar || "Primary",
         },
       }));
-      setEvents(mappedEvents);
+
+    if (cached) {
+      setEvents(mapEvents(cached));
+      setIsLoadingEvents(false);
+    } else {
+      setIsLoadingEvents(true);
+    }
+
+    try {
+      const response = await apiClient.calendar.getCalendar(start, end, currentBranchId);
+      if (!response.success || !response.data) {
+        throw new Error(response.error || "Không thể tải lịch làm.");
+      }
+      setEvents(mapEvents(response.data));
     } catch {
-      setEvents([]);
-      showToast("Không thể tải dữ liệu lịch làm.");
+      if (!cached) {
+        setEvents([]);
+        showToast("Không thể tải dữ liệu lịch làm.");
+      }
     } finally {
       setIsLoadingEvents(false);
     }
-  }, [showToast]);
+  }, [currentBranchId, showToast]);
 
   React.useEffect(() => {
     const now = new Date();

@@ -2,11 +2,15 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { apiClient } from "@/lib/apiConfig";
-import {
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
+import type {
   InventoryItem,
   InventoryTransaction,
   InventoryTransactionItemSummary,
+  InventoryTransactionSummaryResponse,
+  InventoryTransactionsResponse,
   InventoryTransactionType,
 } from "@/type/interface";
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
@@ -70,6 +74,7 @@ function getSummaryItemId(item: InventoryTransactionItemSummary) {
 
 export default function InventoryTransactions() {
   const { user } = useAuth();
+  const { currentBranchId } = useBranch();
   const canManageInventory = user?.role === "ADMIN" || user?.role === "MANAGER";
   const now = new Date();
   const [from, setFrom] = useState(dateInputValue(new Date(now.getFullYear(), now.getMonth(), 1)));
@@ -109,16 +114,51 @@ export default function InventoryTransactions() {
       return;
     }
 
-    setIsLoading(true);
+    const filters = {
+      from: from || undefined,
+      to: to || undefined,
+      inventoryItemId: inventoryItemId || undefined,
+      branchId: currentBranchId,
+    };
+    const txParams = new URLSearchParams();
+    if (filters.from) txParams.append("from", filters.from);
+    if (filters.to) txParams.append("to", filters.to);
+    if (filters.inventoryItemId) txParams.append("inventoryItemId", filters.inventoryItemId);
+    if (type) txParams.append("type", type);
+    const sumParams = new URLSearchParams();
+    if (filters.from) sumParams.append("from", filters.from);
+    if (filters.to) sumParams.append("to", filters.to);
+    if (filters.inventoryItemId) sumParams.append("inventoryItemId", filters.inventoryItemId);
+
+    const cachedInv = apiClient.getCached<InventoryItem[]>(
+      withBranchQuery(API_ENDPOINTS.INVENTORY.LIST, currentBranchId)
+    );
+    const cachedTx = apiClient.getCached<InventoryTransactionsResponse>(
+      withBranchQuery(
+        `${API_ENDPOINTS.INVENTORY.TRANSACTIONS}${txParams.toString() ? `?${txParams.toString()}` : ""}`,
+        currentBranchId
+      )
+    );
+    const cachedSum = apiClient.getCached<InventoryTransactionSummaryResponse>(
+      withBranchQuery(
+        `${API_ENDPOINTS.INVENTORY.TRANSACTION_SUMMARY}${sumParams.toString() ? `?${sumParams.toString()}` : ""}`,
+        currentBranchId
+      )
+    );
+
+    const hasAllCached = Boolean(cachedInv && cachedTx && cachedSum);
+    if (cachedInv) setInventory(cachedInv);
+    if (cachedTx?.transactions) {
+      setTransactions(cachedTx.transactions);
+      setHistoryTotals(cachedTx.totals ?? cachedTx.summary ?? cachedTx);
+    }
+    if (cachedSum) setSummary(cachedSum);
+
+    setIsLoading(!hasAllCached);
     setError(null);
     try {
-      const filters = {
-        from: from || undefined,
-        to: to || undefined,
-        inventoryItemId: inventoryItemId || undefined,
-      };
       const [inventoryResponse, historyResponse, summaryResponse] = await Promise.all([
-        apiClient.inventory.getInventory(),
+        apiClient.inventory.getInventory(currentBranchId),
         apiClient.inventory.getTransactions({ ...filters, type: type || undefined }),
         apiClient.inventory.getTransactionSummary(filters),
       ]);
@@ -129,10 +169,12 @@ export default function InventoryTransactions() {
         summaryResponse.success ? null : summaryResponse.error || "Không thể tải thống kê nhập xuất.",
       ].filter((message): message is string => message !== null);
       if (errors.length) {
-        setError(errors.join(" "));
-        setTransactions([]);
-        setHistoryTotals(null);
-        setSummary(null);
+        if (!hasAllCached) {
+          setError(errors.join(" "));
+          setTransactions([]);
+          setHistoryTotals(null);
+          setSummary(null);
+        }
         return;
       }
 
@@ -160,7 +202,7 @@ export default function InventoryTransactions() {
     } finally {
       setIsLoading(false);
     }
-  }, [canManageInventory, from, to, inventoryItemId, type]);
+  }, [canManageInventory, currentBranchId, from, to, inventoryItemId, type]);
 
   useEffect(() => {
     void loadData();
@@ -287,6 +329,7 @@ export default function InventoryTransactions() {
 
   return (
     <div className="space-y-6">
+      <ActiveBranchBanner scopeLabel="Lịch sử xuất nhập kho" />
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
           <span>{error}</span>

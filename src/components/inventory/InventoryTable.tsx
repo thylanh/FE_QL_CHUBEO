@@ -4,15 +4,19 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { Modal } from "@/components/ui/modal";
 import Pagination from "@/components/menu/Pagination";
-import { InventoryItem, CreateInventoryItemInput } from "@/type/interface";
-import { apiClient } from "@/lib/apiConfig";
+import { InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput } from "@/type/interface";
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
 import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/components/ui/table";
+import { PencilIcon, TrashBinIcon } from "@/icons";
 
 type StockFilter = "Tất cả" | "Sắp hết" | "Hết hàng" | "Còn hàng";
 const itemsPerPage = 9;
 
 export default function InventoryTable() {
   const { user } = useAuth();
+  const { currentBranchId } = useBranch();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -23,32 +27,49 @@ export default function InventoryTable() {
   const [newItem, setNewItem] = useState({ name: "", unit: "", purchaseUnit: "", conversionRate: "", quantity: "", minQuantity: "", costPrice: "" });
   const [createError, setCreateError] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
+  const [editItem, setEditItem] = useState({ name: "", unit: "", purchaseUnit: "", conversionRate: "", quantity: "", minQuantity: "", costPrice: "" });
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const canAdjustInventory = user?.role === "ADMIN" || user?.role === "MANAGER";
 
   useEffect(() => {
     let isMounted = true;
-    apiClient.inventory.getInventory()
-      .then((inventoryResponse) => {
+    const loadInventory = async () => {
+      const cached = apiClient.getCached<InventoryItem[]>(
+        withBranchQuery(API_ENDPOINTS.INVENTORY.LIST, currentBranchId)
+      );
+      if (cached) {
+        setInventory(cached);
+        setIsLoading(false);
+      }
+
+      try {
+        const inventoryResponse = await apiClient.inventory.getInventory(currentBranchId);
         if (!isMounted) return;
         if (inventoryResponse.success && inventoryResponse.data) {
           setInventory(inventoryResponse.data);
-        } else {
+          setError(null);
+        } else if (!cached) {
           setError(inventoryResponse.error || "Không thể tải danh sách nguyên liệu.");
         }
-        setIsLoading(false);
-      })
-      .catch(() => {
+      } catch {
         if (!isMounted) return;
-        setError("Không thể tải danh sách nguyên liệu.");
-        setIsLoading(false);
-      });
+        if (!cached) {
+          setError("Không thể tải danh sách nguyên liệu.");
+        }
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    };
+    void loadInventory();
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [currentBranchId]);
 
   const summary = useMemo(() => ({
     itemCount: inventory.length,
@@ -69,9 +90,9 @@ export default function InventoryTable() {
         ? item.quantity > 0 && item.quantity <= item.minQuantity
         : stockFilter === "Hết hàng"
           ? item.quantity <= 0
-        : stockFilter === "Còn hàng"
-          ? item.quantity > item.minQuantity
-          : true;
+          : stockFilter === "Còn hàng"
+            ? item.quantity > item.minQuantity
+            : true;
       const matchesQuery = !query || item.name.toLocaleLowerCase("vi").includes(query);
       return matchesStockFilter && matchesQuery;
     });
@@ -139,6 +160,80 @@ export default function InventoryTable() {
     window.setTimeout(() => setToastMessage(null), 3000);
   };
 
+  const handleOpenEditModal = (item: InventoryItem) => {
+    setEditingItem(item);
+    setEditItem({
+      name: item.name,
+      unit: item.unit,
+      purchaseUnit: item.purchaseUnit || "",
+      conversionRate: item.conversionRate ? String(item.conversionRate) : "",
+      quantity: String(item.quantity),
+      minQuantity: String(item.minQuantity),
+      costPrice: String(item.costPrice),
+    });
+    setEditError(null);
+  };
+
+  const handleCloseEditModal = () => {
+    setEditingItem(null);
+    setEditError(null);
+  };
+
+  const handleUpdateInventoryItem = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!editingItem) return;
+
+    const quantity = Number(editItem.quantity);
+    const minQuantity = Number(editItem.minQuantity);
+    const costPrice = Number(editItem.costPrice);
+    const conversionRate = Number(editItem.conversionRate);
+    const purchaseUnit = editItem.purchaseUnit.trim();
+
+    if (!editItem.name.trim() || !editItem.unit.trim()) {
+      setEditError("Vui lòng nhập tên nguyên liệu và đơn vị.");
+      return;
+    }
+    if (purchaseUnit && (!Number.isFinite(conversionRate) || conversionRate <= 0)) {
+      setEditError("Tỷ lệ quy đổi phải là số dương khi có đơn vị mua.");
+      return;
+    }
+    if (![quantity, minQuantity, costPrice].every(Number.isFinite) || quantity < 0 || minQuantity < 0 || costPrice < 0) {
+      setEditError("Số lượng, tồn tối thiểu và đơn giá phải là số không âm.");
+      return;
+    }
+
+    const normalizedPurchaseUnit = purchaseUnit || editItem.unit.trim();
+    const normalizedConversionRate = purchaseUnit ? conversionRate : 1;
+
+    const data: UpdateInventoryItemInput = {
+      name: editItem.name.trim(),
+      unit: editItem.unit.trim(),
+      purchaseUnit: normalizedPurchaseUnit,
+      conversionRate: normalizedConversionRate,
+      quantity,
+      minQuantity,
+      costPrice,
+    };
+
+    setIsUpdating(true);
+    setEditError(null);
+    const response = await apiClient.inventory.updateInventoryItem(editingItem.id, data);
+    setIsUpdating(false);
+
+    if (!response.success || !response.data) {
+      setEditError(response.error || "Không thể cập nhật nguyên liệu.");
+      return;
+    }
+
+    const updatedItem = response.data;
+    setInventory((items) =>
+      items.map((invItem) => (invItem.id === editingItem.id ? updatedItem : invItem))
+    );
+    setEditingItem(null);
+    setToastMessage(`Đã cập nhật nguyên liệu "${updatedItem.name}".`);
+    window.setTimeout(() => setToastMessage(null), 3000);
+  };
+
   const handleDeleteInventoryItem = async (item: InventoryItem) => {
     if (!window.confirm(`Bạn có chắc chắn muốn xóa nguyên liệu "${item.name}"?`)) return;
 
@@ -183,6 +278,7 @@ export default function InventoryTable() {
 
   return (
     <div className="space-y-4">
+      <ActiveBranchBanner scopeLabel="Kho nguyên liệu" />
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 rounded-lg bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg dark:bg-green-600">
           {toastMessage}
@@ -250,29 +346,52 @@ export default function InventoryTable() {
           <Table>
             <TableHeader className="border-b border-gray-100 dark:border-white/[0.05]">
               <TableRow>
-                {["Nguyên liệu", "Tồn kho", "Tồn tối thiểu", "Đơn giá nhập", "Trạng thái", "Thao tác"].map((heading) => (
+                {(canAdjustInventory
+                  ? ["Nguyên liệu", "Tồn kho", "Tồn tối thiểu", "Đơn giá nhập", "Trạng thái", "Thao tác"]
+                  : ["Nguyên liệu", "Tồn kho", "Tồn tối thiểu", "Đơn giá nhập", "Trạng thái"]
+                ).map((heading) => (
                   <TableCell key={heading} isHeader className="px-5 py-3 text-start text-theme-xs font-medium text-gray-500 dark:text-gray-400">{heading}</TableCell>
                 ))}
               </TableRow>
             </TableHeader>
             <TableBody className="divide-y divide-gray-100 dark:divide-white/[0.05]">
-              {isLoading && <TableRow><TableCell colSpan={6} className="py-8 text-center text-gray-500">Đang tải danh sách nguyên liệu...</TableCell></TableRow>}
-              {!isLoading && error && <TableRow><TableCell colSpan={6} className="py-8 text-center text-red-500">{error}</TableCell></TableRow>}
-              {!isLoading && !error && visibleInventory.length === 0 && <TableRow><TableCell colSpan={6} className="py-8 text-center text-gray-500">Không tìm thấy nguyên liệu phù hợp.</TableCell></TableRow>}
+              {isLoading && <TableRow><TableCell colSpan={canAdjustInventory ? 6 : 5} className="py-8 text-center text-gray-500">Đang tải danh sách nguyên liệu...</TableCell></TableRow>}
+              {!isLoading && error && <TableRow><TableCell colSpan={canAdjustInventory ? 6 : 5} className="py-8 text-center text-red-500">{error}</TableCell></TableRow>}
+              {!isLoading && !error && visibleInventory.length === 0 && <TableRow><TableCell colSpan={canAdjustInventory ? 6 : 5} className="py-8 text-center text-gray-500">Không tìm thấy nguyên liệu phù hợp.</TableCell></TableRow>}
               {!isLoading && !error && visibleInventory.map((item) => (
                 <TableRow key={item.id} className="transition-colors hover:bg-gray-50/60 dark:hover:bg-white/[0.02]">
                   <TableCell className="px-5 py-4 text-start">{renderItemDetails(item)}</TableCell>
                   <TableCell className={`px-5 py-4 text-sm font-semibold ${item.quantity <= item.minQuantity ? "text-red-600 dark:text-red-400" : "text-gray-800 dark:text-white/90"}`}>{item.quantity} {item.unit}</TableCell>
                   <TableCell className="px-5 py-4 text-sm text-gray-600 dark:text-gray-400">{item.minQuantity} {item.unit}</TableCell>
-                  <TableCell className="px-5 py-4 text-sm text-gray-700 dark:text-gray-300">{new Intl.NumberFormat("vi-VN").format(item.costPrice)} VNĐ/{item.unit}</TableCell>
+                  <TableCell className="px-5 py-4 text-sm text-gray-700 dark:text-gray-300">{new Intl.NumberFormat("vi-VN").format(item.costPrice)} đ/ {item.unit}</TableCell>
                   <TableCell className="px-5 py-4">{renderStockStatus(item)}</TableCell>
-                  <TableCell className="px-5 py-4">
-                    <div className="flex flex-wrap gap-2">
-                      {canAdjustInventory && <>
-                        <button type="button" onClick={() => { void handleDeleteInventoryItem(item); }} disabled={deletingItemId === item.id} className="rounded-md bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60">{deletingItemId === item.id ? "Đang xóa..." : "Xóa"}</button>
-                      </>}
-                    </div>
-                  </TableCell>
+                  {canAdjustInventory && (
+                    <TableCell className="px-5 py-4">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditModal(item)}
+                          title={`Sửa nguyên liệu ${item.name}`}
+                          aria-label={`Sửa nguyên liệu ${item.name}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-600 transition hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-400 dark:hover:bg-blue-500/20"
+                        >
+                          <PencilIcon />
+                          <span>Sửa</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { void handleDeleteInventoryItem(item); }}
+                          disabled={deletingItemId === item.id}
+                          title={`Xóa nguyên liệu ${item.name}`}
+                          aria-label={`Xóa nguyên liệu ${item.name}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-60 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
+                        >
+                          <TrashBinIcon />
+                          <span>{deletingItemId === item.id ? "Đang xóa..." : "Xóa"}</span>
+                        </button>
+                      </div>
+                    </TableCell>
+                  )}
                 </TableRow>
               ))}
             </TableBody>
@@ -295,9 +414,27 @@ export default function InventoryTable() {
               <div><p className="text-xs text-gray-500 dark:text-gray-400">Tồn tối thiểu</p><p className="mt-1 font-medium text-gray-700 dark:text-gray-300">{item.minQuantity} {item.unit}</p></div>
               <div className="col-span-2"><p className="text-xs text-gray-500 dark:text-gray-400">Đơn giá nhập</p><p className="mt-1 font-medium text-gray-700 dark:text-gray-300">{new Intl.NumberFormat("vi-VN").format(item.costPrice)} VNĐ/{item.unit}</p></div>
             </div>
-            {canAdjustInventory && <div className="mt-2 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => { void handleDeleteInventoryItem(item); }} disabled={deletingItemId === item.id} className="rounded-md bg-red-600 px-2 py-2 text-sm font-semibold text-white disabled:opacity-60">{deletingItemId === item.id ? "Đang xóa..." : "Xóa"}</button>
-            </div>}
+            {canAdjustInventory && (
+              <div className="mt-3 grid grid-cols-2 gap-2 border-t border-gray-100 pt-3 dark:border-white/[0.05]">
+                <button
+                  type="button"
+                  onClick={() => handleOpenEditModal(item)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-50 py-2 text-xs font-semibold text-blue-600 transition hover:bg-blue-100 dark:bg-blue-500/10 dark:text-blue-400 dark:hover:bg-blue-500/20"
+                >
+                  <PencilIcon className="h-4 w-4" />
+                  <span>Sửa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { void handleDeleteInventoryItem(item); }}
+                  disabled={deletingItemId === item.id}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-50 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-100 disabled:opacity-60 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20"
+                >
+                  <TrashBinIcon className="h-4 w-4" />
+                  <span>{deletingItemId === item.id ? "Đang xóa..." : "Xóa"}</span>
+                </button>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -324,7 +461,7 @@ export default function InventoryTable() {
               Đơn vị
               <select required value={newItem.unit} onChange={(event) => setNewItem((item) => ({ ...item, unit: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Chọn đơn vị</option>
-                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng"].map((unit) => (
+                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>
@@ -333,22 +470,22 @@ export default function InventoryTable() {
               Đơn vị mua (nếu có)
               <select value={newItem.purchaseUnit} onChange={(event) => setNewItem((item) => ({ ...item, purchaseUnit: event.target.value, conversionRate: event.target.value ? item.conversionRate : "" }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Không dùng</option>
-                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng"].map((unit) => (
+                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>
             </label>
             <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
               Tỷ lệ quy đổi (1 mua = X kho)
-              <input type="number" min="0.001" step="0.001" value={newItem.conversionRate} disabled={!newItem.purchaseUnit} onChange={(event) => setNewItem((item) => ({ ...item, conversionRate: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900" />
+              <input type="number" min="0" step="1" value={newItem.conversionRate} disabled={!newItem.purchaseUnit} onChange={(event) => setNewItem((item) => ({ ...item, conversionRate: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900" />
             </label>
             <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
               Số lượng ban đầu
-              <input required type="number" min="0" step="0.001" value={newItem.quantity} onChange={(event) => setNewItem((item) => ({ ...item, quantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+              <input required type="number" min="0" step="1" value={newItem.quantity} onChange={(event) => setNewItem((item) => ({ ...item, quantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
             </label>
             <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
               Tồn tối thiểu
-              <input required type="number" min="0" step="0.001" value={newItem.minQuantity} onChange={(event) => setNewItem((item) => ({ ...item, minQuantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+              <input required type="number" min="0" step="1" value={newItem.minQuantity} onChange={(event) => setNewItem((item) => ({ ...item, minQuantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
             </label>
             <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300 sm:col-span-2">
               Đơn giá nhập (VNĐ)
@@ -359,6 +496,61 @@ export default function InventoryTable() {
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setIsCreateOpen(false)} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 dark:border-gray-700 dark:text-gray-300">Hủy</button>
             <button type="submit" disabled={isCreating} className="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{isCreating ? "Đang lưu..." : "Thêm nguyên liệu"}</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Chỉnh sửa nguyên liệu */}
+      <Modal isOpen={!!editingItem} onClose={handleCloseEditModal} className="max-w-[520px] p-5 sm:p-7">
+        <form onSubmit={handleUpdateInventoryItem} className="space-y-5">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-900 dark:text-white/90">Chỉnh sửa nguyên liệu</h2>
+            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Cập nhật thông tin nguyên liệu trong kho.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Tên nguyên liệu
+              <input required value={editItem.name} onChange={(event) => setEditItem((item) => ({ ...item, name: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Đơn vị kho
+              <select required value={editItem.unit} onChange={(event) => setEditItem((item) => ({ ...item, unit: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
+                <option value="">Chọn đơn vị</option>
+                {Array.from(new Set(["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.unit].filter(Boolean))).map((unit) => (
+                  <option key={unit} value={unit}>{unit}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Đơn vị mua (nếu có)
+              <select value={editItem.purchaseUnit} onChange={(event) => setEditItem((item) => ({ ...item, purchaseUnit: event.target.value, conversionRate: event.target.value ? item.conversionRate : "" }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
+                <option value="">Không dùng</option>
+                {Array.from(new Set(["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.purchaseUnit].filter(Boolean))).map((unit) => (
+                  <option key={unit} value={unit}>{unit}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Tỷ lệ quy đổi (1 mua = X kho)
+              <input type="number" min="0" step="1" value={editItem.conversionRate} disabled={!editItem.purchaseUnit} onChange={(event) => setEditItem((item) => ({ ...item, conversionRate: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm disabled:cursor-not-allowed disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900" />
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Số lượng tồn kho
+              <input required type="number" min="0" step="1" value={editItem.quantity} onChange={(event) => setEditItem((item) => ({ ...item, quantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              Tồn tối thiểu
+              <input required type="number" min="0" step="1" value={editItem.minQuantity} onChange={(event) => setEditItem((item) => ({ ...item, minQuantity: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+            </label>
+            <label className="space-y-1 text-sm font-medium text-gray-700 dark:text-gray-300 sm:col-span-2">
+              Đơn giá nhập (VNĐ)
+              <input required type="number" min="0" step="1" value={editItem.costPrice} onChange={(event) => setEditItem((item) => ({ ...item, costPrice: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-3 text-sm dark:border-gray-700 dark:bg-gray-900" />
+            </label>
+          </div>
+          {editError && <p role="alert" className="text-sm text-red-500">{editError}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={handleCloseEditModal} className="rounded-lg border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 dark:border-gray-700 dark:text-gray-300">Hủy</button>
+            <button type="submit" disabled={isUpdating} className="rounded-lg bg-brand-500 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60">{isUpdating ? "Đang lưu..." : "Cập nhật"}</button>
           </div>
         </form>
       </Modal>

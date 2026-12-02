@@ -2,20 +2,32 @@
 
 import { useSidebar } from "@/context/SidebarContext";
 import { useAuth } from "@/context/AuthContext";
+import { useBranch } from "@/context/BranchContext";
+import { markAllCacheStale } from "@/lib/apiConfig";
 import AppHeader from "@/layout/AppHeader";
 import AppSidebar from "@/layout/AppSidebar";
 import Backdrop from "@/layout/Backdrop";
-import { useRouter } from "next/navigation";
-import React, { useEffect } from "react";
+import { useRouter, usePathname } from "next/navigation";
+import React, { useEffect, useRef } from "react";
 
 export default function AdminLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const { isExpanded, isHovered, isMobileOpen } = useSidebar();
+  const { isExpanded, isHovered, isMobileOpen, refreshKey } = useSidebar();
+  const { branchSwitchVersion } = useBranch();
   const { user, isLoading } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
+  const prevPathnameRef = useRef(pathname);
+
+  useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      prevPathnameRef.current = pathname;
+      markAllCacheStale();
+    }
+  }, [pathname]);
 
   useEffect(() => {
     if (!isLoading && !user) {
@@ -58,7 +70,7 @@ export default function AdminLayout({
         {/* Header */}
         <AppHeader />
         {/* Page Content */}
-        <div className="p-4 mx-auto max-w-(--breakpoint-2xl) md:p-6">{children}</div>
+        <div key={`${pathname}-${refreshKey}-${branchSwitchVersion}`} className="p-4 mx-auto max-w-(--breakpoint-2xl) md:p-6">{children}</div>
       </div>
     </div>
   );

@@ -1,5 +1,72 @@
 //User and Role interfaces
 export type Role = "ADMIN" | "MANAGER" | "STAFF";
+
+export type BranchStatus = "ACTIVE" | "INACTIVE";
+
+export interface Branch {
+    id: string;
+    tenantId?: string;
+    code: string;
+    name: string;
+    address?: string | null;
+    phone?: string | null;
+    managerName?: string | null;
+    status: BranchStatus;
+    tableCount?: number;
+    employeeCount?: number;
+    isHeadquarters: boolean;
+    createdAt?: string;
+    updatedAt?: string;
+}
+
+export interface CreateBranchInput {
+    code: string;
+    name: string;
+    address?: string;
+    phone?: string;
+    managerName?: string;
+    status?: BranchStatus;
+    tableCount?: number;
+    isHeadquarters?: boolean;
+}
+
+export type UpdateBranchInput = Partial<CreateBranchInput>;
+
+export interface BranchSummaryMetrics {
+    branchId?: string;
+    id?: string;
+    code?: string;
+    name?: string;
+    status?: BranchStatus;
+    isHeadquarters?: boolean;
+    tableCount?: number;
+    revenue?: number;
+    totalRevenue?: number;
+    orders?: number | { total?: number; count?: number; completed?: number; pending?: number; processing?: number; cancelled?: number };
+    orderCount?: number;
+    inventory?: number | { itemCount?: number; totalValue?: number; lowStockCount?: number; outOfStockCount?: number };
+    inventoryCount?: number;
+    inventoryValue?: number;
+    cashbook?: { income?: number; expense?: number; totalIncome?: number; totalExpense?: number; balance?: number };
+    menuCount?: number;
+    employeeCount?: number;
+}
+
+export interface BestSellingItem {
+    menuItemId?: string;
+    id?: string;
+    name: string;
+    price?: number;
+    unitPrice?: number;
+    quantity?: number;
+    totalQuantity?: number;
+    soldCount?: number;
+    revenue?: number;
+    totalAmount?: number;
+    image?: string | null;
+    category?: string | null;
+}
+
 export interface User {
     id: string;
     name: string;
@@ -7,12 +74,16 @@ export interface User {
     role: Role;
     status: "ACTIVE" | "INACTIVE";
     phone?: string;
+    tenantId?: string | null;
+    branchId?: string | null;
+    branchName?: string | null;
+    branch?: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters"> | null;
     createdAt: string;
 }
 
 export type EmployeeStatus = "ACTIVE" | "INACTIVE" | "RESIGNED";
 export type AttendanceStatus = "PRESENT" | "LATE" | "ABSENT" | "LEAVE" | "OFF" | "HOLIDAY";
-export type PayrollStatus = "DRAFT" | "PAID";
+export type PayrollStatus = "DRAFT" | "CONFIRMED" | "PAID";
 
 export interface Employee {
     id: string;
@@ -23,6 +94,8 @@ export interface Employee {
     phone?: string | null;
     department?: string | null;
     position?: string | null;
+    branchId?: string | null;
+    branchName?: string | null;
     hireDate?: string | null;
     status?: EmployeeStatus;
     baseSalary?: number | null;
@@ -47,6 +120,8 @@ export interface EmployeeAttendance {
 export interface EmployeePayroll {
     id: string;
     employeeId: string;
+    branchId?: string;
+    branchName?: string;
     month: string;
     totalMinutes: number;
     hourlyRate: number;
@@ -55,6 +130,9 @@ export interface EmployeePayroll {
     deduction: number;
     netSalary: number;
     status: PayrollStatus;
+    confirmedAt?: string | null;
+    confirmedBy?: string | null;
+    note?: string | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -89,6 +167,8 @@ export interface MenuItem {
 // Inventory interfaces
 export interface InventoryItem {
     id: string;
+    branchId?: string;
+    branchName?: string;
     name: string;
     unit: string;
     purchaseUnit?: string;
@@ -100,6 +180,7 @@ export interface InventoryItem {
     updatedAt: string;
 }
 export interface CreateInventoryItemInput {
+    branchId?: string;
     name: string;
     unit: string;
     purchaseUnit?: string;
@@ -109,10 +190,14 @@ export interface CreateInventoryItemInput {
     costPrice: number;
 }
 
+export type UpdateInventoryItemInput = Partial<CreateInventoryItemInput>;
+
 export type InventoryTransactionType = "IN" | "OUT" | "ADJUSTMENT";
 
 export interface InventoryTransaction {
     id: string;
+    branchId?: string;
+    branchName?: string;
     inventoryItemId?: string;
     itemId?: string;
     inventoryItem?: Pick<InventoryItem, "id" | "name" | "unit">;
@@ -172,6 +257,7 @@ export interface InventoryTransactionSummaryResponse extends InventoryTransactio
 }
 
 export interface CreateInventoryStockInInput {
+    branchId?: string;
     quantity: number;
     inputUnit?: string;
     unitCost?: number;
@@ -181,6 +267,7 @@ export interface CreateInventoryStockInInput {
 }
 
 export interface CreateInventoryStockOutInput {
+    branchId?: string;
     quantity: number;
     inputUnit?: string;
     referenceId?: string;
@@ -206,6 +293,13 @@ export interface OrderItem {
 export interface OrderReceipt {
   paperWidthMm: 80;
   title: string;
+  branch?: {
+    id?: string;
+    code?: string;
+    name?: string;
+    address?: string | null;
+    phone?: string | null;
+  } | null;
   order: {
     id: string;
     code: string;
@@ -214,6 +308,13 @@ export interface OrderReceipt {
     table: string;
     customerCount: number;
     note?: string;
+    branch?: {
+      id?: string;
+      code?: string;
+      name?: string;
+      address?: string | null;
+      phone?: string | null;
+    } | null;
     items: Array<{
       name: string;
       quantity: number;
@@ -229,6 +330,8 @@ export interface Order {
   id: string;
   table: string;
   code: string;
+  branchId?: string;
+  branchName?: string;
   orderType: 'Tại quán' | 'Mang đi' | 'Giao hàng';
   lines: OrderItem[];
   customerCount: number;
@@ -245,6 +348,7 @@ export interface Order {
 }
 export interface CreateOrderInput {
   table: string;
+  branchId?: string;
   orderType: Order['orderType'];
   lines: Array<{
     menuItemId: string;
@@ -261,6 +365,8 @@ export type CashbookCategory = "MISC_PURCHASE" | "SCRAP_SALE" | "OTHER";
 
 export interface CashbookEntry {
   id: string;
+  branchId?: string;
+  branchName?: string;
   type: CashbookType;
   category: CashbookCategory;
   amount: number;
@@ -278,6 +384,7 @@ export interface CashbookListResponse {
 }
 
 export interface CreateCashbookEntryInput {
+  branchId?: string;
   type: CashbookType;
   category: CashbookCategory;
   amount: number;
@@ -288,6 +395,8 @@ export interface CreateCashbookEntryInput {
 
 export interface CalendarEvent {
   id: string;
+  branchId?: string;
+  branchName?: string;
   title: string;
   start: string;
   end?: string | null;

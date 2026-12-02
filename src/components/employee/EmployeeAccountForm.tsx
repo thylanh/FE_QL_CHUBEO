@@ -4,9 +4,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiClient } from "@/lib/apiConfig";
+import { useAuth } from "@/context/AuthContext";
+import { useBranch } from "@/context/BranchContext";
 
 export default function EmployeeAccountForm() {
   const router = useRouter();
+  const { user } = useAuth();
+  const { branches, currentBranchId } = useBranch();
+  const canManageAccounts = user?.role === "ADMIN";
   const [form, setForm] = useState({
     username: "",
     name: "",
@@ -14,6 +19,7 @@ export default function EmployeeAccountForm() {
     password: "",
     confirmPassword: "",
     role: "STAFF",
+    branchId: "",
   });
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -54,6 +60,7 @@ export default function EmployeeAccountForm() {
     setIsSubmitting(true);
 
     try {
+      const selectedBranchId = form.branchId || currentBranchId || undefined;
       const response = await apiClient.auth.register({
         username: form.username.trim(),
         displayName: form.name.trim(),
@@ -61,6 +68,7 @@ export default function EmployeeAccountForm() {
         email: form.email.trim(),
         password: form.password,
         role: form.role as "ADMIN" | "MANAGER" | "STAFF",
+        ...(selectedBranchId ? { branchId: selectedBranchId } : {}),
       });
 
       if (response.success) {
@@ -71,6 +79,7 @@ export default function EmployeeAccountForm() {
           password: "",
           confirmPassword: "",
           role: "STAFF",
+          branchId: "",
         });
         router.push("/employees");
         return;
@@ -83,6 +92,17 @@ export default function EmployeeAccountForm() {
       setIsSubmitting(false);
     }
   };
+
+  if (!canManageAccounts) {
+    return (
+      <div
+        role="alert"
+        className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+      >
+        Bạn không có quyền tạo tài khoản người dùng.
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-white/[0.03]">
@@ -170,10 +190,27 @@ export default function EmployeeAccountForm() {
               className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 outline-none focus:border-amber-400 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200"
             />
           </label>
+
+          {branches.length > 0 && (
+            <label className="block md:col-span-2">
+              <span className="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-200">Chi nhánh làm việc</span>
+              <select
+                value={form.branchId || currentBranchId}
+                onChange={(event) => updateField("branchId", event.target.value)}
+                className="h-11 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 outline-none focus:border-amber-400 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200"
+              >
+                {branches.map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name} ({branch.code})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
         <div className="flex justify-end gap-3 pt-2">
-          <button type="button" onClick={() => setForm({ username: "", name: "", email: "", password: "", confirmPassword: "", role: "STAFF" })} className="rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800">
+          <button type="button" onClick={() => setForm({ username: "", name: "", email: "", password: "", confirmPassword: "", role: "STAFF", branchId: "" })} className="rounded-xl border border-gray-200 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-gray-800">
             Làm mới
           </button>
           <button type="submit" disabled={isSubmitting} className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-60">

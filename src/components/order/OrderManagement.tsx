@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiClient, type OrderPeriod } from "@/lib/apiConfig";
+import { apiClient, API_ENDPOINTS, withBranchQuery, type OrderPeriod } from "@/lib/apiConfig";
+import { useAuth } from "@/context/AuthContext";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
 import { Order, OrderReceipt, OrderStatus } from "@/type/interface";
 
 type StatusFilter = "ALL" | OrderStatus;
@@ -74,6 +77,9 @@ function StatusDot({ status }: { status: OrderStatus }) {
 }
 
 export default function OrderManagement() {
+  const { user } = useAuth();
+  const { currentBranchId } = useBranch();
+  const canUpdateStatus = user?.role === "ADMIN" || user?.role === "MANAGER";
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,25 +98,35 @@ export default function OrderManagement() {
   const cancelOrder = orders.find((order) => order.id === cancelOrderId);
 
   const loadOrders = useCallback(async (period: OrderPeriod) => {
-    setIsLoading(true);
+    const cached = apiClient.getCached<Order[]>(
+      withBranchQuery(`${API_ENDPOINTS.ORDERS.LIST}?period=${period}`, currentBranchId)
+    );
+    if (cached) {
+      setOrders(cached);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
+    }
     setError(null);
     try {
-      const response = await apiClient.orders.getOrders(period);
+      const response = await apiClient.orders.getOrders(period, currentBranchId);
       if (response.success && response.data) {
         setOrders(response.data);
-      } else {
+      } else if (!cached) {
         setError(response.error || "Không thể tải danh sách đơn hàng.");
       }
     } catch (loadError) {
-      setError(
-        loadError instanceof Error
-          ? loadError.message
-          : "Đã xảy ra lỗi khi tải đơn hàng."
-      );
+      if (!cached) {
+        setError(
+          loadError instanceof Error
+            ? loadError.message
+            : "Đã xảy ra lỗi khi tải đơn hàng."
+        );
+      }
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [currentBranchId]);
 
   useEffect(() => {
     void loadOrders(toOrderPeriod(dateFilter));
@@ -231,6 +247,7 @@ export default function OrderManagement() {
 
   return (
     <div className="space-y-6">
+      <ActiveBranchBanner scopeLabel="Đơn hàng đang hiển thị" />
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Tổng đơn hàng" value={counts.all.toLocaleString("vi-VN")} detail="Trong khoảng thời gian đã chọn" tone="amber" icon="orders" />
         <MetricCard label="Chờ xác nhận" value={counts.pending.toLocaleString("vi-VN")} detail="Cần được xử lý sớm" tone="blue" icon="pending" />
@@ -331,6 +348,7 @@ export default function OrderManagement() {
                     itemCount={itemCount}
                     isExpanded={isExpanded}
                     isUpdating={updatingOrder === order.id}
+                    canUpdateStatus={canUpdateStatus}
                     onToggle={() => setExpandedOrder(isExpanded ? null : order.id)}
                     onAdvance={() => {
                       const nextStatus = nextStatusByCurrent[order.status];
@@ -578,6 +596,7 @@ function OrderRows({
   itemCount,
   isExpanded,
   isUpdating,
+  canUpdateStatus,
   onToggle,
   onAdvance,
   onCancel,
@@ -587,6 +606,7 @@ function OrderRows({
   itemCount: number;
   isExpanded: boolean;
   isUpdating: boolean;
+  canUpdateStatus: boolean;
   onToggle: () => void;
   onAdvance: () => void;
   onCancel: () => void;
@@ -607,7 +627,10 @@ function OrderRows({
         <td className="px-6 py-4">
           <button onClick={onToggle} className="text-left">
             <span className="font-bold text-gray-900 transition group-hover:text-amber-700 dark:text-white dark:group-hover:text-amber-400">#{order.code}</span>
-            <span className="mt-1 block text-xs text-gray-400">{order.orderType}</span>
+            <span className="mt-1 block text-xs text-gray-400">
+              {order.orderType}
+              {(order.branchName || order.branchId) ? ` · ${order.branchName || order.branchId}` : ""}
+            </span>
           </button>
         </td>
         <td className="px-4 py-4">
@@ -624,16 +647,24 @@ function OrderRows({
           {order.serviceFee > 0 && <p className="mt-1 text-[11px] text-gray-400">Phí {currency(order.serviceFee)}</p>}
         </td>
         <td className="px-4 py-4">
-          <button
-            type="button"
-            onClick={onAdvance}
-            disabled={isUpdating || !nextStatus}
-            aria-label={nextStatus ? `Chuyển đơn ${order.code} sang ${statusLabels[nextStatus]}` : `Đơn ${order.code} ${statusLabels[order.status].toLocaleLowerCase("vi")}`}
-            title={nextStatus ? `Chuyển sang ${statusLabels[nextStatus]}` : statusLabels[order.status]}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset transition disabled:cursor-default ${statusStyles[order.status]} ${nextStatus ? "cursor-pointer hover:brightness-95" : ""}`}
-          >
-            <StatusDot status={order.status} />{statusLabels[order.status]}
-          </button>
+          {canUpdateStatus ? (
+            <button
+              type="button"
+              onClick={onAdvance}
+              disabled={isUpdating || !nextStatus}
+              aria-label={nextStatus ? `Chuyển đơn ${order.code} sang ${statusLabels[nextStatus]}` : `Đơn ${order.code} ${statusLabels[order.status].toLocaleLowerCase("vi")}`}
+              title={nextStatus ? `Chuyển sang ${statusLabels[nextStatus]}` : statusLabels[order.status]}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset transition disabled:cursor-default ${statusStyles[order.status]} ${nextStatus ? "cursor-pointer hover:brightness-95" : ""}`}
+            >
+              <StatusDot status={order.status} />{statusLabels[order.status]}
+            </button>
+          ) : (
+            <span
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${statusStyles[order.status]}`}
+            >
+              <StatusDot status={order.status} />{statusLabels[order.status]}
+            </span>
+          )}
         </td>
         <td className="px-6 py-4 text-right">
           <button
@@ -643,7 +674,7 @@ function OrderRows({
           >
             In bill
           </button>
-          {order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
+          {canUpdateStatus && order.status !== "COMPLETED" && order.status !== "CANCELLED" && (
             <button
               type="button"
               onClick={onCancel}
@@ -714,6 +745,7 @@ function OrderRows({
 
 function ReceiptPaper({ receipt }: { receipt: OrderReceipt }) {
   const { order } = receipt;
+  const branchInfo = receipt.branch || order.branch;
 
   return (
     <article
@@ -722,6 +754,14 @@ function ReceiptPaper({ receipt }: { receipt: OrderReceipt }) {
     >
       <header className="border-b border-dashed border-gray-400 pb-3 text-center">
         <h3 className="text-base font-bold uppercase">{receipt.title}</h3>
+        {branchInfo?.name && (
+          <p className="mt-1 font-semibold">
+            {branchInfo.name}
+            {branchInfo.code ? ` (${branchInfo.code})` : ""}
+          </p>
+        )}
+        {branchInfo?.address && <p className="mt-0.5 text-[11px]">{branchInfo.address}</p>}
+        {branchInfo?.phone && <p className="mt-0.5 text-[11px]">ĐT: {branchInfo.phone}</p>}
         <p className="mt-1">Mã đơn: #{order.code}</p>
         <p className="mt-1">{formatOrderTime(order.createdAt)}</p>
       </header>

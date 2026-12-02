@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   Table,
   TableBody,
@@ -17,7 +18,14 @@ type RecentOrdersProps = {
 };
 
 export default function RecentOrders({ orders, isLoading = false, error = null }: RecentOrdersProps) {
-  const visibleOrders = orders.slice(0, 5);
+  // Chỉ hiển thị các đơn hàng đang chờ xử lý, đang chế biến, đã xác nhận... (không hiển thị đơn đã hoàn thành hoặc đã hủy)
+  const activeOrders = orders.filter(
+    (order) => order.status !== "COMPLETED" && order.status !== "CANCELLED"
+  );
+  const visibleOrders = activeOrders.slice(0, 10);
+
+  const processingCount = orders.filter((order) => order.status === "PROCESSING").length;
+  const pendingCount = orders.filter((order) => order.status === "PENDING").length;
 
   const statusLabels: Record<Order["status"], string> = {
     PENDING: "Chờ xử lý",
@@ -42,15 +50,18 @@ export default function RecentOrders({ orders, isLoading = false, error = null }
           <h3 className="text-lg font-semibold text-gray-800 dark:text-white/90 flex items-center gap-2">
             <span>📋 Đơn Hàng Tại Quán</span>
             <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full dark:bg-amber-950/40 dark:text-amber-300 font-normal">
-              {visibleOrders.filter((order) => order.status === "PROCESSING").length} đơn đang chế biến
+              {processingCount} đang chế biến{pendingCount > 0 ? ` • ${pendingCount} chờ xử lý` : ""}
             </span>
           </h3>
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 text-theme-sm font-bold text-white shadow-md shadow-amber-500/20 hover:from-amber-600 hover:to-orange-600 transition-all hover:scale-[1.02]">
+          <Link
+            href="/form-elements"
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 text-theme-sm font-bold text-white shadow-md shadow-amber-500/20 hover:from-amber-600 hover:to-orange-600 transition-all hover:scale-[1.02]"
+          >
             <span>➕</span> Tạo Đơn Gọi Món
-          </button>
+          </Link>
         </div>
       </div>
       <div className="max-w-full overflow-x-auto">
@@ -93,13 +104,13 @@ export default function RecentOrders({ orders, isLoading = false, error = null }
           {/* Table Body */}
           <TableBody className="divide-y divide-gray-100 dark:divide-gray-800">
             {isLoading && (
-              <TableRow><TableCell className="py-6 text-center text-gray-500">Đang tải dữ liệu...</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="py-6 text-center text-gray-500">Đang tải dữ liệu...</TableCell></TableRow>
             )}
             {!isLoading && error && (
-              <TableRow><TableCell className="py-6 text-center text-red-500">{error}</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="py-6 text-center text-red-500">{error}</TableCell></TableRow>
             )}
             {!isLoading && !error && visibleOrders.length === 0 && (
-              <TableRow><TableCell className="py-6 text-center text-gray-500">Chưa có đơn hàng hôm nay!</TableCell></TableRow>
+              <TableRow><TableCell colSpan={5} className="py-6 text-center text-gray-500">Không có đơn hàng nào đang chờ xử lý hoặc chế biến.</TableCell></TableRow>
             )}
             {!isLoading && !error && visibleOrders.map((order) => (
               <TableRow key={order.id} className="hover:bg-gray-50/50 dark:hover:bg-white/[0.01]">
@@ -109,8 +120,13 @@ export default function RecentOrders({ orders, isLoading = false, error = null }
                       #{order.code.toUpperCase()}
                     </span>
                     <span className="text-gray-800 font-medium text-theme-xs dark:text-white/90">
-                      {order.table || order.orderType}
+                      {order.orderType === "Tại quán" ? order.table : order.orderType}
                     </span>
+                    {(order.branchName || order.branchId) && (
+                      <span className="text-[11px] text-gray-400">
+                        📍 {order.branchName || order.branchId}
+                      </span>
+                    )}
                   </div>
                 </TableCell>
                 <TableCell className="py-3.5">

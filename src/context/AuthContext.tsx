@@ -1,8 +1,8 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
-import { authStorage, apiClient } from "@/lib/apiConfig";
-import { User } from "@/type/interface";
+import { authStorage, apiClient, warmupApiServer } from "@/lib/apiConfig";
+import { Branch, User } from "@/type/interface";
 import { useRouter } from "next/navigation";
 
 interface AuthContextType {
@@ -10,8 +10,15 @@ interface AuthContextType {
   token: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (username: string, password: string, remember?: boolean) => Promise<{ success: boolean; error?: string; user?: User }>;
+  login: (
+    username: string,
+    password: string,
+    remember?: boolean,
+    branchId?: string
+  ) => Promise<{ success: boolean; error?: string; user?: User }>;
   logout: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  setSessionBranch: (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters">) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -21,6 +28,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const router = useRouter();
+
+  const refreshSession = useCallback(async () => {
+    const activeToken = authStorage.getToken();
+    if (!activeToken) return;
+    try {
+      const meRes = await apiClient.auth.me();
+      if (meRes.success && meRes.data && "user" in meRes.data && meRes.data.user) {
+        setUser(meRes.data.user);
+      } else if (meRes.status === 401) {
+        authStorage.clear();
+        setUser(null);
+        setToken(null);
+      }
+    } catch {
+      // Giữ thông tin từ storage nếu mạng tạm lỗi
+    }
+  }, []);
 
   // 1. Khởi tạo và khôi phục trạng thái đăng nhập khi tải lại trang (Reload)
   const initializeAuth = useCallback(async () => {
@@ -38,17 +62,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setIsLoading(false);
     }
-  }, []);
+    // Đồng bộ ngầm với GET /api/auth/me để lấy branchId, tenantId, branch mới nhất từ session
+    if (authStorage.getToken()) {
+      void refreshSession();
+    }
+  }, [refreshSession]);
 
   useEffect(() => {
-    initializeAuth();
+    warmupApiServer();
+    void initializeAuth();
   }, [initializeAuth]);
 
+  const setSessionBranch = useCallback(
+    (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters">) => {
+      setUser((prev) => {
+        if (!prev) return prev;
+        const updated: User = {
+          ...prev,
+          branchId: branch.id,
+          branchName: branch.name,
+          branch,
+        };
+        const remember = typeof window !== "undefined" && !!localStorage.getItem("bunchubeo_token");
+        authStorage.setUser(updated, remember);
+        return updated;
+      });
+    },
+    []
+  );
+
   // 2. Hàm đăng nhập
-  const login = async (username: string, password: string, remember: boolean = true) => {
+  const login = async (username: string, password: string, remember: boolean = true, branchId?: string) => {
     setIsLoading(true);
     try {
-      const res = await apiClient.auth.login(username, password, remember);
+      const res = await apiClient.auth.login(username, password, remember, branchId);
       if (res.success && res.data) {
         setUser(res.data.user);
         setToken(res.data.token);
@@ -88,6 +135,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: !!user,
         login,
         logout,
+        refreshSession,
+        setSessionBranch,
       }}
     >
       {children}

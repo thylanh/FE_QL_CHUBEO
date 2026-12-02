@@ -1,7 +1,9 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { apiClient } from "@/lib/apiConfig";
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useAuth } from "@/context/AuthContext";
+import { useBranch } from "@/context/BranchContext";
 import type { AttendanceStatus, Employee, EmployeeAttendance, EmployeePayroll, EmployeeStatus } from "@/type/interface";
 
 const statusClasses: Record<EmployeeStatus, string> = {
@@ -71,6 +73,9 @@ function getInitials(name?: string | null) {
 }
 
 export default function EmployeeManagement() {
+  const { user } = useAuth();
+  const { currentBranchId } = useBranch();
+  const canManageEmployees = user?.role === "ADMIN" || user?.role === "MANAGER";
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [search, setSearch] = useState("");
   const [selectedStatus, setSelectedStatus] = useState<"ALL" | EmployeeStatus>("ALL");
@@ -97,19 +102,38 @@ export default function EmployeeManagement() {
   };
 
   useEffect(() => {
+    if (!canManageEmployees) {
+      setLoading(false);
+      return;
+    }
+
     const fetchAll = async () => {
-      setLoading(true);
+      const cachedEmployees = apiClient.getCached<Employee[]>(
+        withBranchQuery(API_ENDPOINTS.EMPLOYEES.LIST, currentBranchId)
+      );
+      const cachedAttendance = apiClient.getCached<EmployeeAttendance[]>(
+        withBranchQuery(API_ENDPOINTS.ATTENDANCE.LIST, currentBranchId)
+      );
+      if (cachedEmployees) {
+        setEmployees(Array.isArray(cachedEmployees) ? cachedEmployees : [cachedEmployees]);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+      if (cachedAttendance) {
+        setAttendanceRecords(Array.isArray(cachedAttendance) ? cachedAttendance : [cachedAttendance]);
+      }
       setError(null);
 
       const [employeeResponse, attendanceResponse] = await Promise.all([
-        apiClient.employees.getEmployees(),
-        apiClient.attendance.getAttendance(),
+        apiClient.employees.getEmployees(currentBranchId),
+        apiClient.attendance.getAttendance(undefined, currentBranchId),
       ]);
 
       if (employeeResponse.success && employeeResponse.data) {
         const list = Array.isArray(employeeResponse.data) ? employeeResponse.data : [employeeResponse.data];
         setEmployees(list as Employee[]);
-      } else {
+      } else if (!cachedEmployees) {
         setError(employeeResponse.error || "Không thể tải danh sách nhân viên.");
       }
 
@@ -122,7 +146,7 @@ export default function EmployeeManagement() {
     };
 
     void fetchAll();
-  }, []);
+  }, [canManageEmployees, currentBranchId]);
 
   useEffect(() => {
     let isMounted = true;
@@ -336,6 +360,17 @@ export default function EmployeeManagement() {
       setError(response.error || "Không thể ghi nhận check-out.");
     }
   };
+
+  if (!canManageEmployees) {
+    return (
+      <div
+        role="alert"
+        className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+      >
+        Bạn không có quyền truy cập trang quản lý nhân sự.
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/apiConfig";
+import { useAuth } from "@/context/AuthContext";
+import { useBranch } from "@/context/BranchContext";
 import type { User } from "@/type/interface";
 
 type EmployeeFormState = {
@@ -32,6 +34,9 @@ const initialForm: EmployeeFormState = {
 
 export default function EmployeeRegistrationForm() {
   const router = useRouter();
+  const { user } = useAuth();
+  const { currentBranchId } = useBranch();
+  const canRegisterEmployee = user?.role === "ADMIN" || user?.role === "MANAGER";
   const [form, setForm] = useState<EmployeeFormState>(initialForm);
   const [users, setUsers] = useState<User[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -40,9 +45,11 @@ export default function EmployeeRegistrationForm() {
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!canRegisterEmployee) return;
+
     const loadUsers = async () => {
       setLoadingUsers(true);
-      const response = await apiClient.auth.getUsers();
+      const response = await apiClient.auth.getUsers(currentBranchId || undefined);
       if (response.success && response.data) {
         setUsers(Array.isArray(response.data) ? response.data : [response.data]);
       }
@@ -50,7 +57,7 @@ export default function EmployeeRegistrationForm() {
     };
 
     void loadUsers();
-  }, []);
+  }, [canRegisterEmployee, currentBranchId]);
 
   const updateField = <K extends keyof EmployeeFormState>(key: K, value: EmployeeFormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -135,6 +142,17 @@ export default function EmployeeRegistrationForm() {
       setIsSubmitting(false);
     }
   };
+
+  if (!canRegisterEmployee) {
+    return (
+      <div
+        role="alert"
+        className="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+      >
+        Bạn không có quyền đăng ký nhân viên.
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-white/[0.03]">

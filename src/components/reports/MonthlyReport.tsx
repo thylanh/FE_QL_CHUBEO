@@ -1,9 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { apiClient } from "@/lib/apiConfig";
-import {
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
+import type {
   CashbookEntry,
+  CashbookListResponse,
   EmployeePayroll,
   InventoryItem,
   Order,
@@ -257,6 +260,7 @@ function ReportDonut({
 
 export default function MonthlyReport() {
   const { user } = useAuth();
+  const { currentBranchId } = useBranch();
   const canViewReport = user?.role === "ADMIN" || user?.role === "MANAGER";
   const [month, setMonth] = useState(toMonthInput(new Date()));
   const [reloadKey, setReloadKey] = useState(0);
@@ -282,9 +286,47 @@ export default function MonthlyReport() {
     const { from, to } = getMonthRange(month);
 
     const loadReport = async () => {
-      setIsLoading(true);
+      const ordersParams = new URLSearchParams({ from, to }).toString();
+      const cashbookParams = new URLSearchParams({ from, to }).toString();
+      const payrollParams = new URLSearchParams({ month }).toString();
+
+      const cachedRev = apiClient.getCached<unknown>(API_ENDPOINTS.REPORTS.REVENUE(from, to, currentBranchId));
+      const cachedOrders = apiClient.getCached<Order[]>(
+        withBranchQuery(`${API_ENDPOINTS.ORDERS.LIST}?${ordersParams}`, currentBranchId)
+      );
+      const cachedCashbook = apiClient.getCached<CashbookListResponse>(
+        withBranchQuery(`${API_ENDPOINTS.CASHBOOK.LIST}?${cashbookParams}`, currentBranchId)
+      );
+      const cachedPayroll = apiClient.getCached<EmployeePayroll[] | EmployeePayroll>(
+        withBranchQuery(`${API_ENDPOINTS.PAYROLL.LIST}?${payrollParams}`, currentBranchId)
+      );
+      const cachedInventory = apiClient.getCached<InventoryItem[]>(
+        withBranchQuery(API_ENDPOINTS.INVENTORY.LIST, currentBranchId)
+      );
+
+      const cachedRevenueVal = cachedRev !== undefined ? extractRevenue(cachedRev) : undefined;
+      const hasCachedReport =
+        cachedRevenueVal !== undefined &&
+        Array.isArray(cachedOrders) &&
+        Array.isArray(cachedCashbook?.entries) &&
+        cachedPayroll !== undefined &&
+        Array.isArray(cachedInventory);
+
+      if (hasCachedReport) {
+        const payrollList = Array.isArray(cachedPayroll) ? cachedPayroll : [cachedPayroll];
+        setReport({
+          orders: cachedOrders.filter((order) => getPeriodOrder(order, from, to)),
+          cashbook: cachedCashbook.entries,
+          payrolls: payrollList,
+          inventory: cachedInventory,
+          revenue: cachedRevenueVal,
+        });
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+        setReport(null);
+      }
       setError(null);
-      setReport(null);
       try {
         const [
           revenueResponse,
@@ -293,11 +335,11 @@ export default function MonthlyReport() {
           payrollResponse,
           inventoryResponse,
         ] = await Promise.all([
-            apiClient.reports.getRevenue(from, to),
-            apiClient.orders.getOrdersBetween(from, to),
-            apiClient.cashbook.getEntries({ from, to }),
-            apiClient.payroll.getPayrolls(undefined, month),
-            apiClient.inventory.getInventory(),
+            apiClient.reports.getRevenue(from, to, currentBranchId),
+            apiClient.orders.getOrdersBetween(from, to, currentBranchId),
+            apiClient.cashbook.getEntries({ from, to, branchId: currentBranchId }),
+            apiClient.payroll.getPayrolls(undefined, month, currentBranchId),
+            apiClient.inventory.getInventory(currentBranchId),
           ]);
 
         if (!isMounted) return;
@@ -310,7 +352,7 @@ export default function MonthlyReport() {
         ].filter((message): message is string => message !== null);
 
         if (failures.length > 0) {
-          setError(failures.join(" "));
+          if (!hasCachedReport) setError(failures.join(" "));
           return;
         }
 
@@ -320,13 +362,13 @@ export default function MonthlyReport() {
           !Array.isArray(payrollResponse.data) ||
           !Array.isArray(inventoryResponse.data)
         ) {
-          setError("Dữ liệu báo cáo không đúng định dạng API trả về.");
+          if (!hasCachedReport) setError("Dữ liệu báo cáo không đúng định dạng API trả về.");
           return;
         }
 
         const revenue = extractRevenue(revenueResponse.data);
         if (revenue === undefined) {
-          setError("Dữ liệu doanh thu từ API không đúng định dạng.");
+          if (!hasCachedReport) setError("Dữ liệu doanh thu từ API không đúng định dạng.");
           return;
         }
 
@@ -339,12 +381,14 @@ export default function MonthlyReport() {
         });
       } catch (loadError) {
         if (!isMounted) return;
-        setReport(null);
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : "Đã xảy ra lỗi khi tải báo cáo."
-        );
+        if (!hasCachedReport) {
+          setReport(null);
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Đã xảy ra lỗi khi tải báo cáo."
+          );
+        }
       } finally {
         if (isMounted) setIsLoading(false);
       }
@@ -354,7 +398,7 @@ export default function MonthlyReport() {
     return () => {
       isMounted = false;
     };
-  }, [canViewReport, month, reloadKey]);
+  }, [canViewReport, currentBranchId, month, reloadKey]);
 
   const totals = useMemo(() => {
     if (!report) return null;
@@ -458,6 +502,7 @@ export default function MonthlyReport() {
 
   return (
     <div className="space-y-6">
+      <ActiveBranchBanner scopeLabel="Dữ liệu báo cáo tháng" />
 <section
   className="relative isolate overflow-hidden rounded-3xl px-6 py-7 text-white shadow-xl sm:px-8"
   style={{

@@ -1,5 +1,7 @@
 "use client";
-import { apiClient } from "@/lib/apiConfig";
+import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
+import { useBranch } from "@/context/BranchContext";
+import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
 import React, { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import { CreateOrderInput, InventoryItem, MenuIngredient, MenuItem } from "@/type/interface";
@@ -16,6 +18,8 @@ function PlusIcon() {
 }
 
 function OrderCreation() {
+  const { branches, currentBranchId, isAllBranches } = useBranch();
+  const [orderBranchId, setOrderBranchId] = useState<string>("");
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [inventoryError, setInventoryError] = useState<string | null>(null);
@@ -30,58 +34,61 @@ function OrderCreation() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const effectiveOrderBranchId = !isAllBranches
+    ? currentBranchId
+    : orderBranchId || (branches.find((b) => b.isHeadquarters)?.id ?? branches[0]?.id ?? "");
+
   useEffect(() => {
     let isMounted = true;
+    const mapDishes = (dishes: MenuItem[]) =>
+      dishes.map((dish, idx) => {
+        const menuIngredients = dish.menu_item_ingredients?.length
+          ? dish.menu_item_ingredients
+          : Array.isArray(dish.ingredients)
+            ? dish.ingredients
+            : [];
+
+        return {
+          id: String(dish.id ?? idx + 1),
+          name: dish.name,
+          category: (dish.category as Category) || "Món chính",
+          price: dish.price,
+          created_at: dish.created_at || new Date().toISOString(),
+          description: dish.description || "",
+          image: dish.image,
+          active: dish.active !== false,
+          menu_item_ingredients: menuIngredients,
+          ingredients: menuIngredients,
+        };
+      });
+
+    const cachedMenu = apiClient.getCached<MenuItem[]>(
+      withBranchQuery(API_ENDPOINTS.MENU.LIST, effectiveOrderBranchId || undefined)
+    );
+    if (cachedMenu) {
+      setMenuItems(mapDishes(cachedMenu));
+      setIsMenuLoading(false);
+    }
+
+    const cachedInventory = apiClient.getCached<InventoryItem[]>(
+      withBranchQuery(API_ENDPOINTS.INVENTORY.LIST, effectiveOrderBranchId || undefined)
+    );
+    if (cachedInventory) {
+      setInventoryItems(cachedInventory);
+    }
+
     const loadMenu = async () => {
       try {
-        const [menuResult, inventoryResult] = await Promise.allSettled([
-          apiClient.menu.getMenu(),
-          apiClient.inventory.getInventory(),
-        ]);
+        const res = await apiClient.menu.getMenu(undefined, effectiveOrderBranchId || undefined);
         if (!isMounted) return;
-        if (menuResult.status === "rejected") {
-          throw menuResult.reason;
-        }
-        const res = menuResult.value;
         if (!res.success) {
-          setMenuError(res.error || "Không thể tải thực đơn.");
+          if (!cachedMenu) setMenuError(res.error || "Không thể tải thực đơn.");
           return;
         }
-        if (inventoryResult.status === "fulfilled" && inventoryResult.value.success && inventoryResult.value.data) {
-          setInventoryItems(inventoryResult.value.data);
-        } else {
-          setInventoryError(
-            inventoryResult.status === "rejected"
-              ? inventoryResult.reason instanceof Error
-                ? inventoryResult.reason.message
-                : "Không thể tải tên nguyên liệu trong kho."
-              : inventoryResult.value.error || "Không thể tải tên nguyên liệu trong kho."
-          );
-        }
-        setMenuItems(
-          (res.data || []).map((dish, idx) => {
-            const menuIngredients = dish.menu_item_ingredients?.length
-              ? dish.menu_item_ingredients
-              : Array.isArray(dish.ingredients)
-                ? dish.ingredients
-                : [];
-
-            return {
-              id: String(dish.id ?? idx + 1),
-              name: dish.name,
-              category: (dish.category as Category) || "Món chính",
-              price: dish.price,
-              created_at: dish.created_at || new Date().toISOString(),
-              description: dish.description || "",
-              image: dish.image,
-              active: dish.active !== false,
-              menu_item_ingredients: menuIngredients,
-              ingredients: menuIngredients,
-            };
-          })
-        );
+        setMenuError(null);
+        setMenuItems(mapDishes(res.data || []));
       } catch (error) {
-        if (isMounted) {
+        if (isMounted && !cachedMenu) {
           setMenuError(
             error instanceof Error ? error.message : "Đã xảy ra lỗi khi tải thực đơn."
           );
@@ -90,11 +97,32 @@ function OrderCreation() {
         if (isMounted) setIsMenuLoading(false);
       }
     };
+
+    const loadInventory = async () => {
+      try {
+        const inventoryResult = await apiClient.inventory.getInventory(effectiveOrderBranchId || undefined);
+        if (!isMounted) return;
+        if (inventoryResult.success && inventoryResult.data) {
+          setInventoryItems(inventoryResult.data);
+          setInventoryError(null);
+        } else if (!cachedInventory) {
+          setInventoryError(inventoryResult.error || "Không thể tải tên nguyên liệu trong kho.");
+        }
+      } catch (error) {
+        if (isMounted && !cachedInventory) {
+          setInventoryError(
+            error instanceof Error ? error.message : "Không thể tải tên nguyên liệu trong kho."
+          );
+        }
+      }
+    };
+
     void loadMenu();
+    void loadInventory();
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [effectiveOrderBranchId]);
 
   const visibleItems = useMemo(() => menuItems.filter((item) => {
     const matchesCategory = item.category === activeCategory;
@@ -163,6 +191,7 @@ function OrderCreation() {
     try {
       const res = await apiClient.orders.createOrder({
         table: selectedTable,
+        ...(effectiveOrderBranchId ? { branchId: effectiveOrderBranchId } : {}),
         orderType,
         lines: cart.map((item) => ({
           menuItemId: item.id,
@@ -201,6 +230,7 @@ function OrderCreation() {
 
   return (
     <div className="space-y-6">
+      <ActiveBranchBanner scopeLabel="Tạo đơn hàng & trừ tồn kho tại" />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_390px]">
         <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-5 shadow-theme-sm dark:border-gray-800 dark:bg-white/[0.03] sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -281,6 +311,22 @@ function OrderCreation() {
             <div className="mt-5 grid grid-cols-3 gap-2 rounded-lg bg-gray-50 p-1 dark:bg-gray-600">
               {(["Tại quán", "Mang đi", "Giao hàng"] as CreateOrderInput["orderType"][]).map((type) => <button key={type} onClick={() => setOrderType(type)} className={`rounded-md px-2 py-2 text-xs font-medium transition ${orderType === type ? "bg-white text-gray-900 shadow-theme-xs dark:bg-gray-800 dark:text-white" : "text-gray-500"}`}>{type}</button>)}
             </div>
+            {isAllBranches && branches.length > 0 && (
+              <label className="mt-4 block">
+                <span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400">Chi nhánh lên đơn</span>
+                <select
+                  value={effectiveOrderBranchId}
+                  onChange={(event) => setOrderBranchId(event.target.value)}
+                  className="h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-3 focus:ring-amber-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                >
+                  {branches.map((branch) => (
+                    <option key={branch.id} value={branch.id}>
+                      {branch.name} ({branch.code})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="mt-4 block">
               <span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400">Ghi chú đơn hàng</span>
               <textarea
