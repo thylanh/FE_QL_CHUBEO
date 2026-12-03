@@ -1,4 +1,4 @@
-import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -75,14 +75,71 @@ export const API_ENDPOINTS = {
             const query = params.toString();
             return `/api/reports/revenue${query ? `?${query}` : ""}`;
         },
-        BEST_SELLING: (from?: string, to?: string, branchId?: string) => {
+        BEST_SELLING: (from?: string, to?: string, branchId?: string, limit: number = 5) => {
             const params = new URLSearchParams();
             if (from) params.append("from", from);
             if (to) params.append("to", to);
+            if (limit) params.append("limit", String(limit));
             const activeBranch = getActiveBranchId(branchId);
             if (activeBranch) params.append("branchId", activeBranch);
             const query = params.toString();
             return `/api/reports/best-selling${query ? `?${query}` : ""}`;
+        },
+        TOP_DISHES: (from?: string, to?: string, branchId?: string, limit: number = 5) => {
+            const params = new URLSearchParams();
+            if (from) params.append("from", from);
+            if (to) params.append("to", to);
+            if (limit) params.append("limit", String(limit));
+            const activeBranch = getActiveBranchId(branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/top-dishes${query ? `?${query}` : ""}`;
+        },
+        OVERVIEW: (filters: {
+            period?: ReportOverviewPeriod;
+            year?: number;
+            month?: string;
+            quarter?: number;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) => {
+            const params = new URLSearchParams();
+            if (filters.period) params.append("period", filters.period);
+            if (filters.year) params.append("year", String(filters.year));
+            if (filters.month) params.append("month", filters.month);
+            if (filters.quarter) params.append("quarter", String(filters.quarter));
+            if (filters.from) params.append("from", filters.from);
+            if (filters.to) params.append("to", filters.to);
+            const activeBranch = getActiveBranchId(filters.branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/overview${query ? `?${query}` : ""}`;
+        },
+        MONTHLY_SALES: (year?: number, branchId?: string) => {
+            const params = new URLSearchParams();
+            if (year) params.append("year", String(year));
+            const activeBranch = getActiveBranchId(branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/monthly-sales${query ? `?${query}` : ""}`;
+        },
+        DASHBOARD: (filters: {
+            period?: ReportOverviewPeriod;
+            year?: number;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) => {
+            const params = new URLSearchParams();
+            if (filters.period) params.append("period", filters.period);
+            if (filters.year) params.append("year", String(filters.year));
+            if (filters.from) params.append("from", filters.from);
+            if (filters.to) params.append("to", filters.to);
+            const activeBranch = getActiveBranchId(filters.branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/dashboard${query ? `?${query}` : ""}`;
         },
     },
     CASHBOOK: {
@@ -709,6 +766,202 @@ async function fetchWithAuth<T>(
         }
     }
 }
+export function normalizeTopDishesPayload(raw: unknown): ReportTopDishesResponse {
+    if (Array.isArray(raw)) {
+        return { items: raw as BestSellingItem[], branch: null };
+    }
+    if (!raw || typeof raw !== "object") {
+        return { items: [], branch: null };
+    }
+    const obj = raw as Record<string, unknown>;
+    const candidateList =
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.topDishes) && obj.topDishes) ||
+        (Array.isArray(obj.bestSelling) && obj.bestSelling) ||
+        (Array.isArray(obj.dishes) && obj.dishes) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        [];
+    const branch =
+        obj.branch && typeof obj.branch === "object"
+            ? (obj.branch as Pick<Branch, "id" | "code" | "name">)
+            : null;
+    return {
+        items: candidateList as BestSellingItem[],
+        branch,
+    };
+}
+
+function toNumericArray(value: unknown): number[] {
+    if (!Array.isArray(value)) return [];
+    return value.map((v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : 0;
+    });
+}
+
+export function normalizeOverviewPayload(raw: unknown, fallbackPeriod?: string): ReportOverviewResponse {
+    const empty: ReportOverviewResponse = {
+        period: fallbackPeriod,
+        labels: [],
+        revenueSeries: [],
+        expenseSeries: [],
+        totalRevenue: 0,
+        totalExpense: 0,
+    };
+    if (!raw || typeof raw !== "object") return empty;
+
+    const obj = raw as Record<string, unknown>;
+    const totals = (obj.totals && typeof obj.totals === "object"
+        ? obj.totals
+        : obj.summary && typeof obj.summary === "object"
+            ? obj.summary
+            : {}) as Record<string, unknown>;
+
+    let labels: string[] = [];
+    let revenueSeries: number[] = [];
+    let expenseSeries: number[] = [];
+
+    const pointList =
+        (Array.isArray(obj.points) && obj.points) ||
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.chart) && obj.chart) ||
+        (Array.isArray(obj.timeline) && obj.timeline) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        (Array.isArray(obj.breakdown) && obj.breakdown) ||
+        null;
+
+    if (pointList && pointList.length > 0 && typeof pointList[0] === "object" && pointList[0] !== null) {
+        for (let idx = 0; idx < pointList.length; idx += 1) {
+            const pt = pointList[idx] as Record<string, unknown>;
+            const lbl = pt.label ?? pt.name ?? pt.period ?? pt.month ?? pt.date ?? `#${idx + 1}`;
+            labels.push(String(lbl));
+            revenueSeries.push(Number(pt.revenue ?? pt.totalRevenue ?? pt.income ?? pt.sales ?? 0) || 0);
+            expenseSeries.push(Number(pt.expense ?? pt.totalExpense ?? pt.cost ?? pt.cogs ?? 0) || 0);
+        }
+    } else {
+        const rawLabels = (Array.isArray(obj.labels) && obj.labels) || (Array.isArray(obj.categories) && obj.categories) || [];
+        labels = rawLabels.map((l) => String(l));
+
+        if (Array.isArray(obj.series)) {
+            for (const s of obj.series) {
+                if (!s || typeof s !== "object") continue;
+                const sObj = s as Record<string, unknown>;
+                const name = String(sObj.name ?? sObj.key ?? "").toLowerCase();
+                const vals = toNumericArray(sObj.data);
+                if (name.includes("chi") || name.includes("expense") || name.includes("cost")) {
+                    expenseSeries = vals;
+                } else {
+                    revenueSeries = vals;
+                }
+            }
+        } else {
+            revenueSeries = toNumericArray(obj.revenue ?? obj.revenues ?? obj.revenueSeries);
+            expenseSeries = toNumericArray(obj.expense ?? obj.expenses ?? obj.expenseSeries ?? obj.cost);
+        }
+    }
+
+    const sumRev = revenueSeries.reduce((acc, v) => acc + v, 0);
+    const sumExp = expenseSeries.reduce((acc, v) => acc + v, 0);
+
+    return {
+        period: typeof obj.period === "string" ? obj.period : fallbackPeriod,
+        labels,
+        revenueSeries,
+        expenseSeries,
+        totalRevenue: Number(totals.revenue ?? totals.totalRevenue ?? obj.totalRevenue ?? sumRev) || 0,
+        totalExpense: Number(totals.expense ?? totals.totalExpense ?? obj.totalExpense ?? sumExp) || 0,
+    };
+}
+
+const DEFAULT_MONTH_LABELS = [
+    "Thg 1", "Thg 2", "Thg 3", "Thg 4", "Thg 5", "Thg 6",
+    "Thg 7", "Thg 8", "Thg 9", "Thg 10", "Thg 11", "Thg 12",
+];
+
+export function normalizeMonthlySalesPayload(raw: unknown, fallbackYear: number): ReportMonthlySalesResponse {
+    const empty: ReportMonthlySalesResponse = {
+        year: fallbackYear,
+        labels: DEFAULT_MONTH_LABELS,
+        data: Array(12).fill(0),
+        totalRevenue: 0,
+    };
+    if (!raw) return empty;
+
+    if (Array.isArray(raw)) {
+        const data = Array(12).fill(0);
+        const labels = [...DEFAULT_MONTH_LABELS];
+        for (let idx = 0; idx < raw.length; idx += 1) {
+            const item = raw[idx];
+            if (typeof item === "number") {
+                if (idx < 12) data[idx] = Number.isFinite(item) ? item : 0;
+            } else if (item && typeof item === "object") {
+                const pt = item as Record<string, unknown>;
+                const mNum = Number(pt.monthNumber ?? pt.month ?? idx + 1);
+                const slot = Number.isFinite(mNum) && mNum >= 1 && mNum <= 12 ? mNum - 1 : idx;
+                if (slot < 12) {
+                    if (typeof pt.label === "string" && pt.label) labels[slot] = pt.label;
+                    data[slot] = Number(pt.revenue ?? pt.totalRevenue ?? pt.sales ?? pt.total ?? pt.amount ?? 0) || 0;
+                }
+            }
+        }
+        return {
+            year: fallbackYear,
+            labels,
+            data,
+            totalRevenue: data.reduce((s, v) => s + v, 0),
+        };
+    }
+
+    if (typeof raw !== "object") return empty;
+    const obj = raw as Record<string, unknown>;
+    const year = Number(obj.year) || fallbackYear;
+    const arr =
+        (Array.isArray(obj.months) && obj.months) ||
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.monthlySales) && obj.monthlySales) ||
+        (Array.isArray(obj.series) && obj.series) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        null;
+
+    if (arr) {
+        const normalizedArr = normalizeMonthlySalesPayload(arr, year);
+        const labels =
+            Array.isArray(obj.labels) && obj.labels.length > 0
+                ? obj.labels.map((l) => String(l))
+                : normalizedArr.labels;
+        return {
+            year,
+            labels,
+            data: normalizedArr.data,
+            totalRevenue: Number(obj.totalRevenue ?? obj.total ?? normalizedArr.totalRevenue) || 0,
+        };
+    }
+
+    return empty;
+}
+
+export function normalizeReportDashboardPayload(
+    rawInput: unknown,
+    fallbackYear: number,
+    fallbackPeriod: ReportOverviewPeriod = "year"
+): ReportDashboardResponse {
+    const raw = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
+    const rawTop = raw.topDishes ?? raw.bestSelling ?? raw.dishes;
+    const rawOverview = raw.overview ?? raw.statistics ?? raw;
+    const rawMonthly = raw.monthlySales ?? raw.monthly ?? raw.sales;
+    const topParsed = normalizeTopDishesPayload(rawTop);
+    const branchObj =
+        raw.branch && typeof raw.branch === "object"
+            ? (raw.branch as Pick<Branch, "id" | "code" | "name">)
+            : topParsed.branch ?? null;
+    return {
+        branch: branchObj,
+        overview: normalizeOverviewPayload(rawOverview, fallbackPeriod),
+        topDishes: topParsed.items,
+        monthlySales: normalizeMonthlySalesPayload(rawMonthly, fallbackYear),
+    };
+}
+
 export const apiClient = {
     clearCache: invalidateAllCache,
     markCacheStale: markAllCacheStale,
@@ -1559,23 +1812,82 @@ export const apiClient = {
         async getRevenue(from?: string, to?: string, branchId?: string) {
             return fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.REVENUE(from, to, branchId));
         },
-        async getBestSelling(from?: string, to?: string, branchId?: string) {
-            const response = await fetchWithAuth<BestSellingItem[] | { items?: BestSellingItem[]; bestSelling?: BestSellingItem[] }>(
-                API_ENDPOINTS.REPORTS.BEST_SELLING(from, to, branchId)
+        async getBestSelling(from?: string, to?: string, branchId?: string, limit: number = 5) {
+            const response = await fetchWithAuth<
+                BestSellingItem[] | { items?: BestSellingItem[]; bestSelling?: BestSellingItem[]; topDishes?: BestSellingItem[] }
+            >(API_ENDPOINTS.REPORTS.BEST_SELLING(from, to, branchId, limit));
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeTopDishesPayload(response.data).items,
+            };
+        },
+        async getTopDishes(from?: string, to?: string, branchId?: string, limit: number = 5) {
+            const response = await fetchWithAuth<unknown>(
+                API_ENDPOINTS.REPORTS.TOP_DISHES(from, to, branchId, limit)
             );
             if (!response.success || response.data === undefined) {
                 return { ...response, data: undefined };
             }
-            const list = Array.isArray(response.data)
-                ? response.data
-                : Array.isArray(response.data?.items)
-                    ? response.data.items
-                    : Array.isArray(response.data?.bestSelling)
-                        ? response.data.bestSelling
-                        : [];
             return {
                 ...response,
-                data: list,
+                data: normalizeTopDishesPayload(response.data),
+            };
+        },
+        async getOverview(filters: {
+            period?: ReportOverviewPeriod;
+            year?: number;
+            month?: string;
+            quarter?: number;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) {
+            const response = await fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.OVERVIEW(filters));
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeOverviewPayload(response.data, filters.period),
+            };
+        },
+        async getMonthlySales(year?: number, branchId?: string) {
+            const targetYear = year ?? new Date().getFullYear();
+            const response = await fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.MONTHLY_SALES(targetYear, branchId));
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeMonthlySalesPayload(response.data, targetYear),
+            };
+        },
+        async getDashboard(filters: {
+            period?: ReportOverviewPeriod;
+            year?: number;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) {
+            const targetYear = filters.year ?? new Date().getFullYear();
+            const response = await fetchWithAuth<unknown>(
+                API_ENDPOINTS.REPORTS.DASHBOARD({
+                    period: filters.period ?? "year",
+                    year: targetYear,
+                    from: filters.from,
+                    to: filters.to,
+                    branchId: filters.branchId,
+                })
+            );
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeReportDashboardPayload(response.data, targetYear, filters.period ?? "year"),
             };
         },
     },

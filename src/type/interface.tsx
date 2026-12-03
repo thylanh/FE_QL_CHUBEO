@@ -63,8 +63,39 @@ export interface BestSellingItem {
     soldCount?: number;
     revenue?: number;
     totalAmount?: number;
+    percentage?: number;
     image?: string | null;
     category?: string | null;
+}
+
+export type ReportOverviewPeriod = "month" | "quarter" | "year";
+
+export interface ReportTopDishesResponse {
+    items: BestSellingItem[];
+    branch?: Pick<Branch, "id" | "code" | "name"> | null;
+}
+
+export interface ReportOverviewResponse {
+    period?: string;
+    labels: string[];
+    revenueSeries: number[];
+    expenseSeries: number[];
+    totalRevenue: number;
+    totalExpense: number;
+}
+
+export interface ReportMonthlySalesResponse {
+    year: number;
+    labels: string[];
+    data: number[];
+    totalRevenue: number;
+}
+
+export interface ReportDashboardResponse {
+    branch?: Pick<Branch, "id" | "code" | "name"> | null;
+    overview: ReportOverviewResponse;
+    topDishes: BestSellingItem[];
+    monthlySales: ReportMonthlySalesResponse;
 }
 
 export interface User {
