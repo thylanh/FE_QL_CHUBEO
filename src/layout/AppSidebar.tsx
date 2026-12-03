@@ -64,7 +64,7 @@ const navItems: NavItem[] = [
     subItems: [
       { name: "Tạo đơn hàng", path: "/form-elements", pro: false },
       { name: "Quản lý đơn hàng", path: "/orders", pro: false },
-      { name: "Sổ thu chi", path: "/cashbook", pro: false, roles: ["ADMIN", "MANAGER"] },
+      { name: "Sổ thu chi", path: "/cashbook", pro: false, roles: ["ADMIN", "MANAGER", "STAFF"] },
     ],
   },
   {

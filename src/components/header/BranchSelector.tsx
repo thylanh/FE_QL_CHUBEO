@@ -104,12 +104,12 @@ export default function BranchSelector() {
                 {isLoading ? "Đang tải danh sách chi nhánh..." : "Chưa có chi nhánh nào."}
               </p>
             ) : (
-              branches.map((b) => {
+              branches.map((b, index) => {
                 const isSelected = currentBranchId === b.id;
                 const isInactive = b.status !== "ACTIVE";
                 return (
                   <button
-                    key={b.id}
+                    key={b.id || `${b.code || "branch"}-${index}`}
                     type="button"
                     disabled={isInactive || isSwitching}
                     onClick={() => void handleSelect(b.id)}

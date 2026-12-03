@@ -1,6 +1,7 @@
 "use client";
 import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useBranch } from "@/context/BranchContext";
+import { useAuth } from "@/context/AuthContext";
 import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
 import React, { useEffect, useMemo, useState } from "react";
 import Image from "next/image";
@@ -8,7 +9,16 @@ import { CreateOrderInput, InventoryItem, MenuIngredient, MenuItem } from "@/typ
 
 type Category = "Món chính" | "Món thêm" | "Đồ uống" | "Combo";
 type CartItem = MenuItem & { quantity: number; adjustedIngredients: MenuIngredient[] };
-const tables = ["Bàn 01 + 02", "Bàn 03 + 04", "Bàn 05 + 06", "Bàn 07", "Bàn 08", "Bàn 09", "Bàn 10", "Bàn 11", "Bàn 12", "Bàn 13", "Bàn 14"];
+const DEFAULT_FALLBACK_TABLE_COUNT = 15;
+const MAX_GENERATED_TABLES = 200;
+
+function buildTableList(count: number): string[] {
+  const safeCount = Math.min(MAX_GENERATED_TABLES, Math.max(0, Math.round(count)));
+  return Array.from({ length: safeCount }, (_, index) => {
+    const num = index + 1;
+    return `Bàn ${String(num).padStart(2, "0")}`;
+  });
+}
 const formatCurrency = (value: number) => `${value.toLocaleString("vi-VN")}đ`;
 function SearchIcon() {
   return <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" strokeLinecap="round" /></svg>;
@@ -18,7 +28,8 @@ function PlusIcon() {
 }
 
 function OrderCreation() {
-  const { branches, currentBranchId, isAllBranches } = useBranch();
+  const { branches, currentBranchId, currentBranch, isAllBranches } = useBranch();
+  const { user } = useAuth();
   const [orderBranchId, setOrderBranchId] = useState<string>("");
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
@@ -28,7 +39,7 @@ function OrderCreation() {
   const [activeCategory, setActiveCategory] = useState<Category>("Món chính");
   const [search, setSearch] = useState("");
   const [orderType, setOrderType] = useState<CreateOrderInput["orderType"]>("Tại quán");
-  const [selectedTable, setSelectedTable] = useState(tables[0]);
+  const [selectedTable, setSelectedTable] = useState("");
   const [guestCount, setGuestCount] = useState(1);
   const [orderNote, setOrderNote] = useState("");
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -37,6 +48,32 @@ function OrderCreation() {
   const effectiveOrderBranchId = !isAllBranches
     ? currentBranchId
     : orderBranchId || (branches.find((b) => b.isHeadquarters)?.id ?? branches[0]?.id ?? "");
+
+  const activeBranch = useMemo(() => {
+    if (effectiveOrderBranchId) {
+      return branches.find((b) => b.id === effectiveOrderBranchId) || currentBranch || user?.branch || null;
+    }
+    return currentBranch || user?.branch || null;
+  }, [branches, currentBranch, effectiveOrderBranchId, user?.branch]);
+
+  const branchTableCount = useMemo(() => {
+    const rawCount = activeBranch?.tableCount;
+    if (typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount >= 0) {
+      return Math.round(rawCount);
+    }
+    return null;
+  }, [activeBranch?.tableCount]);
+
+  const tables = useMemo(() => {
+    if (branchTableCount !== null) {
+      return buildTableList(branchTableCount);
+    }
+    return buildTableList(DEFAULT_FALLBACK_TABLE_COUNT);
+  }, [branchTableCount]);
+
+  const effectiveSelectedTable = tables.includes(selectedTable)
+    ? selectedTable
+    : (tables[0] ?? "");
 
   useEffect(() => {
     let isMounted = true;
@@ -183,6 +220,10 @@ function OrderCreation() {
 
   const handleConfirmOrder = async () => {
     if (cart.length === 0) return;
+    if (orderType === "Tại quán" && !effectiveSelectedTable) {
+      alert("Chi nhánh hiện tại chưa có bàn phục vụ. Vui lòng cấu hình số bàn hoặc chọn Mang đi / Giao hàng.");
+      return;
+    }
     if (inventoryError) {
       alert(`Không thể kiểm tra tồn kho nguyên liệu: ${inventoryError}`);
       return;
@@ -190,7 +231,7 @@ function OrderCreation() {
     setIsSubmitting(true);
     try {
       const res = await apiClient.orders.createOrder({
-        table: selectedTable,
+        table: orderType === "Tại quán" ? effectiveSelectedTable : orderType,
         ...(effectiveOrderBranchId ? { branchId: effectiveOrderBranchId } : {}),
         orderType,
         lines: cart.map((item) => ({
@@ -340,9 +381,25 @@ function OrderCreation() {
             {orderType === "Tại quán" && (
               <div className="mt-4 grid grid-cols-[minmax(0,1fr)_96px] gap-3">
                 <label className="block">
-                  <span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400">Chọn bàn</span>
-                  <select value={selectedTable} onChange={(event) => setSelectedTable(event.target.value)} className="h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-3 focus:ring-amber-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90">
-                    {tables.map((table) => <option key={table} value={table}>{table}</option>)}
+                  <span className="mb-1.5 flex items-center justify-between text-xs font-medium text-gray-600 dark:text-gray-400">
+                    <span>Chọn bàn</span>
+                    {branchTableCount !== null && (
+                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                        {branchTableCount} bàn
+                      </span>
+                    )}
+                  </span>
+                  <select
+                    value={effectiveSelectedTable}
+                    disabled={tables.length === 0}
+                    onChange={(event) => setSelectedTable(event.target.value)}
+                    className="h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-3 focus:ring-amber-500/10 disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90 dark:disabled:bg-gray-800"
+                  >
+                    {tables.length === 0 ? (
+                      <option value="">Chi nhánh chưa có bàn</option>
+                    ) : (
+                      tables.map((table) => <option key={table} value={table}>{table}</option>)
+                    )}
                   </select>
                 </label>
                 <label className="block">

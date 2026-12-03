@@ -38,16 +38,21 @@ const SELECTED_BRANCH_KEY = "bunchubeo_selected_branch";
 export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, token, setSessionBranch } = useAuth();
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [currentBranchId, setCurrentBranchIdState] = useState<string>("");
+  const [selectedBranchOverride, setSelectedBranchOverride] = useState<{
+    userId: string;
+    branchId: string;
+  } | null>(null);
   const [branchSwitchVersion, setBranchSwitchVersion] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSwitching, setIsSwitching] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const canReadBranches = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const userId = user?.id;
+  const userRole = user?.role;
+  const canReadBranches = userRole === "ADMIN" || userRole === "MANAGER";
 
   const loadBranches = useCallback(async () => {
-    if (!user || !token || !canReadBranches) {
+    if (!userId || !token || !canReadBranches) {
       setBranches([]);
       setError(null);
       setIsLoading(false);
@@ -78,50 +83,44 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } finally {
       setIsLoading(false);
     }
-  }, [user, token, canReadBranches]);
+  }, [userId, token, canReadBranches]);
 
   useEffect(() => {
     void loadBranches();
   }, [loadBranches]);
 
-  // Đồng bộ chi nhánh hiện tại với session của user (từ /api/auth/me hoặc login) & danh sách chi nhánh
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    if (!user) {
-      setCurrentBranchIdState("");
-      return;
-    }
-
-    // MANAGER và STAFF cố định theo branchId trong session/user
+  // Tính đồng bộ chi nhánh đang làm việc ngay từ render đầu tiên có user (tránh waterfall "" -> branchId)
+  const currentBranchId = useMemo(() => {
+    if (!user || typeof window === "undefined") return "";
     if (user.role !== "ADMIN") {
-      const assigned = user.branchId || "";
-      setCurrentBranchIdState(assigned);
-      if (assigned) {
-        localStorage.setItem(SELECTED_BRANCH_KEY, assigned);
-      }
-      return;
+      return user.branchId || "";
     }
 
-    // ADMIN: ưu tiên branchId của session (/api/auth/me hoặc switch-branch), sau đó localStorage, sau đó trụ sở chính
-    const saved = localStorage.getItem(SELECTED_BRANCH_KEY);
+    const overrideId =
+      selectedBranchOverride && selectedBranchOverride.userId === user.id
+        ? selectedBranchOverride.branchId
+        : "";
     const sessionBranchId = user.branchId || "";
-    const candidate =
-      (sessionBranchId && (branches.length === 0 || branches.some((b) => b.id === sessionBranchId))
-        ? sessionBranchId
-        : null) ||
-      (saved && saved !== "ALL" && (branches.length === 0 || branches.some((b) => b.id === saved))
-        ? saved
-        : null) ||
-      branches.find((b) => b.isHeadquarters)?.id ||
-      branches[0]?.id ||
-      "";
+    const saved = localStorage.getItem(SELECTED_BRANCH_KEY) || "";
+    const candidates = [overrideId, sessionBranchId, saved];
 
-    setCurrentBranchIdState(candidate);
-    if (candidate) {
-      localStorage.setItem(SELECTED_BRANCH_KEY, candidate);
+    for (const candidate of candidates) {
+      if (
+        candidate &&
+        candidate !== "ALL" &&
+        (branches.length === 0 || branches.some((b) => b.id === candidate))
+      ) {
+        return candidate;
+      }
     }
-  }, [user, branches]);
+
+    return branches.find((b) => b.isHeadquarters)?.id || branches[0]?.id || "";
+  }, [user, branches, selectedBranchOverride]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !currentBranchId) return;
+    localStorage.setItem(SELECTED_BRANCH_KEY, currentBranchId);
+  }, [currentBranchId]);
 
   const switchBranch = useCallback(
     async (id: string): Promise<{ success: boolean; error?: string }> => {
@@ -146,19 +145,19 @@ export const BranchProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
 
-      setCurrentBranchIdState((prev) => {
-        if (prev !== id) {
-          setBranchSwitchVersion((v) => v + 1);
-        }
-        return id;
-      });
+      if (id !== currentBranchId) {
+        setBranchSwitchVersion((v) => v + 1);
+      }
+      if (user?.id) {
+        setSelectedBranchOverride({ userId: user.id, branchId: id });
+      }
       if (typeof window !== "undefined") {
         localStorage.setItem(SELECTED_BRANCH_KEY, id);
       }
       markAllCacheStale();
       return { success: true };
     },
-    [branches, setSessionBranch, user?.role]
+    [branches, currentBranchId, setSessionBranch, user?.id, user?.role]
   );
 
   const setCurrentBranchId = useCallback(

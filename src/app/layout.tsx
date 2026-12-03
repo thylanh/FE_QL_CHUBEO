@@ -30,6 +30,11 @@ export default function RootLayout({
           <>
             <link rel="preconnect" href={apiOrigin} crossOrigin="anonymous" />
             <link rel="dns-prefetch" href={apiOrigin} />
+            <script
+              dangerouslySetInnerHTML={{
+                __html: `try{fetch(${JSON.stringify(apiOrigin + "/")},{method:"GET",mode:"no-cors",cache:"no-store"}).catch(function(){});}catch(e){}`,
+              }}
+            />
           </>
         )}
       </head>

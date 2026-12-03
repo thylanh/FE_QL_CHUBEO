@@ -5,7 +5,6 @@ export type BranchStatus = "ACTIVE" | "INACTIVE";
 
 export interface Branch {
     id: string;
-    tenantId?: string;
     code: string;
     name: string;
     address?: string | null;
@@ -39,6 +38,7 @@ export interface BranchSummaryMetrics {
     name?: string;
     status?: BranchStatus;
     isHeadquarters?: boolean;
+    branch?: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters">;
     tableCount?: number;
     revenue?: number;
     totalRevenue?: number;
@@ -74,15 +74,15 @@ export interface User {
     role: Role;
     status: "ACTIVE" | "INACTIVE";
     phone?: string;
-    tenantId?: string | null;
     branchId?: string | null;
     branchName?: string | null;
-    branch?: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters"> | null;
+    branch?: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters" | "tableCount"> | null;
     createdAt: string;
 }
 
 export type EmployeeStatus = "ACTIVE" | "INACTIVE" | "RESIGNED";
 export type AttendanceStatus = "PRESENT" | "LATE" | "ABSENT" | "LEAVE" | "OFF" | "HOLIDAY";
+export type AttendanceApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
 export type PayrollStatus = "DRAFT" | "CONFIRMED" | "PAID";
 
 export interface Employee {
@@ -108,13 +108,53 @@ export interface EmployeeAttendance {
     id?: string;
     employeeId: string;
     employee?: { id?: string; fullName?: string; code?: string };
+    branchId?: string;
+    branchName?: string;
     workDate: string;
     checkIn?: string | null;
     checkOut?: string | null;
     status: AttendanceStatus;
-    note?: string | null;
+    approvalStatus?: AttendanceApprovalStatus;
+    totalMinutes?: number;
     hoursWorked?: number;
+    overtimeMinutes?: number;
+    isLate?: boolean;
+    reason?: string | null;
+    note?: string | null;
+    approvedAt?: string | null;
+    approvedBy?: string | null;
     createdAt?: string;
+    updatedAt?: string;
+}
+
+export interface AttendanceSummary {
+    employeeId?: string;
+    month?: string;
+    totalDays?: number;
+    workDays?: number;
+    workingDays?: number;
+    totalMinutes?: number;
+    totalHours?: number;
+    hoursWorked?: number;
+    overtimeMinutes?: number;
+    overtimeHours?: number;
+    lateCount?: number;
+    lateDays?: number;
+    pendingCount?: number;
+    approvedCount?: number;
+    rejectedCount?: number;
+}
+
+export interface UpdateAttendanceInput {
+    checkIn?: string | null;
+    checkOut?: string | null;
+    totalMinutes?: number;
+    hoursWorked?: number;
+    overtimeMinutes?: number;
+    reason?: string;
+    note?: string;
+    approvalStatus?: AttendanceApprovalStatus;
+    status?: AttendanceStatus;
 }
 
 export interface EmployeePayroll {
@@ -141,9 +181,16 @@ export interface CalculatePayrollInput {
     employeeId: string;
     month?: string;
     hourlyRate?: number;
-    baseSalary?: number;
     bonus?: number;
     deduction?: number;
+}
+
+export interface UpdatePayrollInput {
+    month?: string;
+    hourlyRate?: number;
+    bonus?: number;
+    deduction?: number;
+    note?: string;
 }
 
 // Menu and Inventory interfaces

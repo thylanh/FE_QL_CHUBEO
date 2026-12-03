@@ -1,14 +1,17 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { useBranch } from "@/context/BranchContext";
 import { useAuth } from "@/context/AuthContext";
+import { apiClient, API_ENDPOINTS } from "@/lib/apiConfig";
 import {
   Branch,
   BranchStatus,
   BranchSummaryMetrics,
   CreateBranchInput,
   UpdateBranchInput,
+  User,
 } from "@/type/interface";
 import { Modal } from "@/components/ui/modal";
 import { PencilIcon, TrashBinIcon } from "@/icons";
@@ -118,6 +121,11 @@ export default function BranchManagement() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [managerAccounts, setManagerAccounts] = useState<User[]>([]);
+  const [isLoadingManagers, setIsLoadingManagers] = useState(false);
+  const [selectedManagerId, setSelectedManagerId] = useState<string>("");
+  const [syncManagerBranch, setSyncManagerBranch] = useState<boolean>(true);
+
   const [formData, setFormData] = useState({
     code: "",
     name: "",
@@ -168,10 +176,52 @@ export default function BranchManagement() {
     return () => window.clearTimeout(timer);
   }, [loadSummaries]);
 
+  const loadManagers = useCallback(async () => {
+    if (!canManageBranches) {
+      setManagerAccounts([]);
+      return;
+    }
+
+    const cachedUsers = apiClient.getCached<User[]>(API_ENDPOINTS.AUTH.USERS);
+    if (Array.isArray(cachedUsers)) {
+      const cachedManagers = cachedUsers
+        .filter((u) => u.role === "MANAGER")
+        .sort((a, b) => {
+          if (a.status !== b.status) return a.status === "ACTIVE" ? -1 : 1;
+          return a.name.localeCompare(b.name, "vi");
+        });
+      setManagerAccounts(cachedManagers);
+    } else {
+      setIsLoadingManagers(true);
+    }
+
+    try {
+      const res = await apiClient.auth.getUsers("ALL");
+      if (res.success && Array.isArray(res.data)) {
+        const managers = res.data
+          .filter((u) => u.role === "MANAGER")
+          .sort((a, b) => {
+            if (a.status !== b.status) return a.status === "ACTIVE" ? -1 : 1;
+            return a.name.localeCompare(b.name, "vi");
+          });
+        setManagerAccounts(managers);
+      }
+    } finally {
+      setIsLoadingManagers(false);
+    }
+  }, [canManageBranches]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadManagers();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadManagers]);
+
   const summaryByBranchId = useMemo(() => {
     const map = new Map<string, BranchSummaryMetrics>();
     for (const item of branchSummaries) {
-      const id = item.branchId || item.id;
+      const id = item.branchId || item.id || item.branch?.id;
       if (id) map.set(id, item);
     }
     return map;
@@ -275,24 +325,45 @@ export default function BranchManagement() {
       status: "ACTIVE",
       isHeadquarters: branches.length === 0,
     });
+    setSelectedManagerId("");
+    setSyncManagerBranch(true);
     setFormError(null);
     setIsModalOpen(true);
+    if (managerAccounts.length === 0) {
+      void loadManagers();
+    }
   };
 
   const handleOpenEditModal = (b: Branch) => {
     setEditingBranch(b);
+    const currentManagerName = (b.managerName || "").trim();
+    const normalizedName = currentManagerName.toLowerCase();
+    const matchedManager =
+      managerAccounts.find(
+        (m) => m.branchId === b.id && normalizedName && m.name.trim().toLowerCase() === normalizedName
+      ) ||
+      managerAccounts.find(
+        (m) => normalizedName && m.name.trim().toLowerCase() === normalizedName
+      ) ||
+      (!normalizedName ? managerAccounts.find((m) => m.branchId === b.id) : undefined);
+
     setFormData({
       code: b.code,
       name: b.name,
       address: b.address || "",
       phone: b.phone || "",
-      managerName: b.managerName || "",
+      managerName: matchedManager ? matchedManager.name : b.managerName || "",
       tableCount: String(b.tableCount ?? 0),
       status: b.status,
       isHeadquarters: !!b.isHeadquarters,
     });
+    setSelectedManagerId(matchedManager ? matchedManager.id : currentManagerName ? "__CUSTOM__" : "");
+    setSyncManagerBranch(true);
     setFormError(null);
     setIsModalOpen(true);
+    if (managerAccounts.length === 0) {
+      void loadManagers();
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -320,7 +391,7 @@ export default function BranchManagement() {
 
     if (formData.isHeadquarters && existingHeadquarters) {
       setFormError(
-        `Mỗi tenant chỉ có tối đa một trụ sở chính (hiện tại là "${existingHeadquarters.name}"). Vui lòng bỏ chọn trụ sở chính ở chi nhánh kia trước.`
+        `Hệ thống chỉ có tối đa một trụ sở chính (hiện tại là "${existingHeadquarters.name}"). Vui lòng bỏ chọn trụ sở chính ở chi nhánh kia trước.`
       );
       return;
     }
@@ -328,22 +399,41 @@ export default function BranchManagement() {
     setIsSubmitting(true);
     setFormError(null);
 
+    const selectedManager =
+      selectedManagerId && selectedManagerId !== "__CUSTOM__"
+        ? managerAccounts.find((m) => m.id === selectedManagerId)
+        : undefined;
+    const resolvedManagerName = selectedManager ? selectedManager.name : formData.managerName.trim();
+
     if (editingBranch) {
       const patchPayload: UpdateBranchInput = {
         code: trimmedCode,
         name: trimmedName,
         address: formData.address.trim(),
         phone: formData.phone.trim(),
-        managerName: formData.managerName.trim(),
+        managerName: resolvedManagerName,
         tableCount: Math.round(parsedTableCount),
         status: formData.status,
         isHeadquarters: formData.isHeadquarters,
       };
       const res = await updateBranch(editingBranch.id, patchPayload);
+      let managerSyncError: string | null = null;
+      if (res.success && selectedManager && syncManagerBranch && selectedManager.branchId !== editingBranch.id) {
+        const userRes = await apiClient.auth.updateUser(selectedManager.id, { branchId: editingBranch.id });
+        if (!userRes.success) {
+          managerSyncError = userRes.error || "Không thể gán chi nhánh cho tài khoản quản lý.";
+        } else {
+          void loadManagers();
+        }
+      }
       setIsSubmitting(false);
       if (res.success) {
         setIsModalOpen(false);
-        showToast(`Đã cập nhật chi nhánh "${trimmedName}".`, "success");
+        if (managerSyncError) {
+          showToast(`Đã cập nhật "${trimmedName}", nhưng chưa đồng bộ tài khoản quản lý: ${managerSyncError}`, "error");
+        } else {
+          showToast(`Đã cập nhật chi nhánh "${trimmedName}".`, "success");
+        }
         void loadSummaries();
       } else {
         setFormError(res.error || "Không thể cập nhật chi nhánh. Vui lòng thử lại.");
@@ -354,16 +444,36 @@ export default function BranchManagement() {
         name: trimmedName,
         address: formData.address.trim(),
         phone: formData.phone.trim(),
-        managerName: formData.managerName.trim(),
+        managerName: resolvedManagerName,
         tableCount: Math.round(parsedTableCount),
         status: formData.status,
         isHeadquarters: formData.isHeadquarters,
       };
       const res = await createBranch(createPayload);
+      let managerSyncError: string | null = null;
+      const createdBranchId = res.data?.id;
+      if (
+        res.success &&
+        createdBranchId &&
+        selectedManager &&
+        syncManagerBranch &&
+        selectedManager.branchId !== createdBranchId
+      ) {
+        const userRes = await apiClient.auth.updateUser(selectedManager.id, { branchId: createdBranchId });
+        if (!userRes.success) {
+          managerSyncError = userRes.error || "Không thể gán chi nhánh cho tài khoản quản lý.";
+        } else {
+          void loadManagers();
+        }
+      }
       setIsSubmitting(false);
       if (res.success) {
         setIsModalOpen(false);
-        showToast(`Đã thêm mới chi nhánh "${trimmedName}".`, "success");
+        if (managerSyncError) {
+          showToast(`Đã thêm "${trimmedName}", nhưng chưa đồng bộ tài khoản quản lý: ${managerSyncError}`, "error");
+        } else {
+          showToast(`Đã thêm mới chi nhánh "${trimmedName}".`, "success");
+        }
         void loadSummaries();
       } else {
         setFormError(res.error || "Không thể tạo chi nhánh mới. Vui lòng thử lại.");
@@ -388,7 +498,7 @@ export default function BranchManagement() {
     } else {
       showToast(
         res.error ||
-          "Không thể xóa chi nhánh vì vẫn còn dữ liệu liên kết (user, session, đơn hàng, kho, thực đơn, nhân viên, thu chi hoặc lịch).",
+        "Không thể xóa chi nhánh vì vẫn còn dữ liệu liên kết (user, session, đơn hàng, kho, thực đơn, nhân viên, thu chi hoặc lịch).",
         "error"
       );
     }
@@ -399,11 +509,10 @@ export default function BranchManagement() {
       {toast && (
         <div
           role="alert"
-          className={`fixed bottom-6 right-6 z-50 max-w-md rounded-xl px-4 py-3 text-sm font-medium text-white shadow-2xl ${
-            toast.type === "error"
+          className={`fixed bottom-6 right-6 z-50 max-w-md rounded-xl px-4 py-3 text-sm font-medium text-white shadow-2xl ${toast.type === "error"
               ? "bg-red-600"
               : "bg-gray-900 dark:bg-emerald-600"
-          }`}
+            }`}
         >
           {toast.type === "error" ? `⚠ ${toast.message}` : `✓ ${toast.message}`}
         </div>
@@ -557,16 +666,24 @@ export default function BranchManagement() {
                     </td>
                   </tr>
                 ) : (
-                  branchSummaries.map((item) => {
-                    const bId = item.branchId || item.id || "";
+                  branchSummaries.map((item, index) => {
+                    const bId = item.branchId || item.id || item.branch?.id || "";
                     const matched = branches.find((b) => b.id === bId);
-                    const bName = item.name || matched?.name || bId;
-                    const bCode = item.code || matched?.code || "";
+                    const bName =
+                      item.name ||
+                      item.branch?.name ||
+                      matched?.name ||
+                      bId ||
+                      `Chi nhánh ${index + 1}`;
+                    const bCode = item.code || item.branch?.code || matched?.code || "";
                     const cashbook = extractCashbook(item);
-                    const isActiveSession = bId === currentBranchId;
+                    const isActiveSession = Boolean(bId) && bId === currentBranchId;
 
                     return (
-                      <tr key={bId || bName} className="hover:bg-amber-50/30 dark:hover:bg-white/[0.02]">
+                      <tr
+                        key={`${bId || bCode || "summary"}-${index}`}
+                        className="hover:bg-amber-50/30 dark:hover:bg-white/[0.02]"
+                      >
                         <td className="px-5 py-3.5">
                           <div className="font-bold text-gray-900 dark:text-white">{bName}</div>
                           {bCode && <span className="text-[11px] text-gray-400">{bCode}</span>}
@@ -605,11 +722,10 @@ export default function BranchManagement() {
                               type="button"
                               disabled={isActiveSession || isSwitching || matched.status !== "ACTIVE"}
                               onClick={() => void handleSwitchActiveBranch(matched)}
-                              className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
-                                isActiveSession
+                              className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${isActiveSession
                                   ? "bg-amber-500 text-white"
                                   : "border border-gray-200 text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:text-gray-300"
-                              }`}
+                                }`}
                             >
                               {isActiveSession ? "✓ Đang làm việc" : "Chuyển tới"}
                             </button>
@@ -645,33 +761,30 @@ export default function BranchManagement() {
           <button
             type="button"
             onClick={() => setStatusFilter("ALL")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              statusFilter === "ALL"
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "ALL"
                 ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
                 : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
-            }`}
+              }`}
           >
             Tất cả ({branches.length})
           </button>
           <button
             type="button"
             onClick={() => setStatusFilter("ACTIVE")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              statusFilter === "ACTIVE"
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "ACTIVE"
                 ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
                 : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
-            }`}
+              }`}
           >
             Đang hoạt động ({summary.active})
           </button>
           <button
             type="button"
             onClick={() => setStatusFilter("INACTIVE")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              statusFilter === "INACTIVE"
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "INACTIVE"
                 ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
                 : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
-            }`}
+              }`}
           >
             Tạm dừng ({summary.inactive})
           </button>
@@ -735,19 +848,18 @@ export default function BranchManagement() {
         </div>
       ) : (
         <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {filteredBranches.map((branch) => {
+          {filteredBranches.map((branch, index) => {
             const isCurrentlySelected = currentBranchId === branch.id;
             const isDeleting = deletingBranchId === branch.id;
             const bSummary = summaryByBranchId.get(branch.id);
 
             return (
               <div
-                key={branch.id}
-                className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-xs transition hover:shadow-md dark:bg-white/[0.02] ${
-                  isCurrentlySelected
+                key={branch.id || `${branch.code || "branch"}-${index}`}
+                className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-xs transition hover:shadow-md dark:bg-white/[0.02] ${isCurrentlySelected
                     ? "border-amber-500 ring-2 ring-amber-500/20 dark:border-amber-500"
                     : "border-gray-200 dark:border-white/[0.06]"
-                }`}
+                  }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -762,11 +874,10 @@ export default function BranchManagement() {
                       )}
                     </div>
                     <span
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        branch.status === "ACTIVE"
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${branch.status === "ACTIVE"
                           ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
                           : "bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400"
-                      }`}
+                        }`}
                     >
                       {branch.status === "ACTIVE" ? "🟢 Hoạt động" : "⚪ Tạm dừng"}
                     </span>
@@ -821,11 +932,10 @@ export default function BranchManagement() {
                       type="button"
                       disabled={isCurrentlySelected || isSwitching || branch.status !== "ACTIVE"}
                       onClick={() => void handleSwitchActiveBranch(branch)}
-                      className={`flex-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${
-                        isCurrentlySelected
+                      className={`flex-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${isCurrentlySelected
                           ? "bg-amber-500 text-white shadow-xs"
                           : "border border-gray-200 bg-white text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
-                      }`}
+                        }`}
                     >
                       {isCurrentlySelected ? "✓ Đang làm việc" : "Chuyển làm việc"}
                     </button>
@@ -853,7 +963,7 @@ export default function BranchManagement() {
                           aria-label={`Chỉnh sửa chi nhánh ${branch.name}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-blue-50 hover:text-blue-600 dark:text-gray-400 dark:hover:bg-blue-500/10"
                         >
-                          <PencilIcon className="h-4 w-4" />
+                          <PencilIcon />
                         </button>
                         <button
                           type="button"
@@ -863,7 +973,7 @@ export default function BranchManagement() {
                           aria-label={`Xóa chi nhánh ${branch.name}`}
                           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-red-500/10"
                         >
-                          <TrashBinIcon className="h-4 w-4" />
+                          <TrashBinIcon />
                         </button>
                       </>
                     )}
@@ -889,11 +999,10 @@ export default function BranchManagement() {
             </div>
             {detailBranch && (
               <span
-                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                  detailBranch.status === "ACTIVE"
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${detailBranch.status === "ACTIVE"
                     ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
                     : "bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300"
-                }`}
+                  }`}
               >
                 {detailBranch.status === "ACTIVE" ? "Đang hoạt động" : "Tạm dừng"}
               </span>
@@ -1002,7 +1111,7 @@ export default function BranchManagement() {
               {editingBranch ? "Chỉnh Sửa Chi Nhánh" : "Thêm Chi Nhánh Mới"}
             </h2>
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Mã chi nhánh không được trùng trong cùng tenant; tối đa một trụ sở chính.
+              Mã chi nhánh không được trùng trong hệ thống; tối đa một trụ sở chính.
             </p>
           </div>
 
@@ -1062,16 +1171,6 @@ export default function BranchManagement() {
             </label>
 
             <label className="space-y-1 text-xs font-semibold text-gray-700 dark:text-gray-300">
-              Tên quản lý
-              <input
-                value={formData.managerName}
-                onChange={(e) => setFormData({ ...formData, managerName: e.target.value })}
-                placeholder="Họ và tên quản lý"
-                className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs dark:border-white/10 dark:bg-gray-900"
-              />
-            </label>
-
-            <label className="space-y-1 text-xs font-semibold text-gray-700 dark:text-gray-300 sm:col-span-2">
               Số bàn phục vụ
               <input
                 type="number"
@@ -1082,6 +1181,73 @@ export default function BranchManagement() {
                 className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs dark:border-white/10 dark:bg-gray-900"
               />
             </label>
+
+            <div className="space-y-1.5 sm:col-span-2">
+              <label className="block space-y-1 text-xs font-semibold text-gray-700 dark:text-gray-300">
+                <span>Quản lý trưởng (Tài khoản Manager)</span>
+                <select
+                  value={selectedManagerId}
+                  disabled={isLoadingManagers}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedManagerId(nextId);
+                    if (!nextId) {
+                      setFormData({ ...formData, managerName: "" });
+                      return;
+                    }
+                    if (nextId === "__CUSTOM__") {
+                      setFormData({ ...formData, managerName: editingBranch?.managerName || formData.managerName });
+                      return;
+                    }
+                    const picked = managerAccounts.find((m) => m.id === nextId);
+                    setFormData({ ...formData, managerName: picked?.name || "" });
+                  }}
+                  className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-xs font-medium dark:border-white/10 dark:bg-gray-900"
+                >
+                  <option value="">
+                    {isLoadingManagers ? "Đang tải danh sách tài khoản Manager..." : "-- Chưa phân công quản lý --"}
+                  </option>
+                  {selectedManagerId === "__CUSTOM__" && formData.managerName && (
+                    <option value="__CUSTOM__">
+                      Hiện tại: {formData.managerName} (chưa liên kết tài khoản Manager)
+                    </option>
+                  )}
+                  {managerAccounts.map((manager) => {
+                    const currentAssignedBranch =
+                      branches.find((b) => b.id === manager.branchId)?.name || manager.branchName;
+                    return (
+                      <option key={manager.id} value={manager.id}>
+                        {manager.name}
+                        {manager.email ? ` (${manager.email})` : ""}
+                        {currentAssignedBranch ? ` — ${currentAssignedBranch}` : " — Chưa gán chi nhánh"}
+                        {manager.status === "INACTIVE" ? " [Tạm dừng]" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
+
+              {selectedManagerId && selectedManagerId !== "__CUSTOM__" && (
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-gray-600 dark:text-gray-400">
+                  <input
+                    type="checkbox"
+                    checked={syncManagerBranch}
+                    onChange={(e) => setSyncManagerBranch(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-gray-300 text-amber-500 focus:ring-amber-400"
+                  />
+                  <span>Tự động gán tài khoản Manager này làm việc tại chi nhánh này</span>
+                </label>
+              )}
+
+              {!isLoadingManagers && managerAccounts.length === 0 && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  Chưa có tài khoản vai trò Manager.{" "}
+                  <Link href="/employees/account" className="font-semibold underline hover:text-amber-700">
+                    Tạo tài khoản Manager →
+                  </Link>
+                </p>
+              )}
+            </div>
 
             <div className="sm:col-span-2 pt-1">
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
@@ -1136,9 +1302,8 @@ function DetailRow({ label, value, strong }: { label: string; value: string; str
     <div className="flex items-start justify-between gap-3">
       <span className="shrink-0 text-gray-500 dark:text-gray-400">{label}</span>
       <span
-        className={`text-right ${
-          strong ? "font-bold text-gray-900 dark:text-white" : "text-gray-700 dark:text-gray-200"
-        }`}
+        className={`text-right ${strong ? "font-bold text-gray-900 dark:text-white" : "text-gray-700 dark:text-gray-200"
+          }`}
       >
         {value}
       </span>

@@ -1,4 +1,4 @@
-import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, EmployeePayroll, CalculatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -51,13 +51,19 @@ export const API_ENDPOINTS = {
     },
     ATTENDANCE: {
         LIST: "/api/attendance",
+        SUMMARY: "/api/attendance/summary",
         CHECK_IN: "/api/attendance/check-in",
         CHECK_OUT: "/api/attendance/check-out",
+        ITEM_BY_ID: (id: string) => `/api/attendance/${id}`,
+        APPROVE: (id: string) => `/api/attendance/${id}/approve`,
     },
     PAYROLL: {
         LIST: "/api/payroll",
+        MY: "/api/payroll/my",
         CALCULATE: "/api/payroll/calculate",
+        ITEM_BY_ID: (id: string) => `/api/payroll/${id}`,
         CONFIRM: (id: string) => `/api/payroll/${id}/confirm`,
+        PAY: (id: string) => `/api/payroll/${id}/pay`,
     },
     REPORTS: {
         REVENUE: (from?: string, to?: string, branchId?: string) => {
@@ -94,9 +100,11 @@ export const API_ENDPOINTS = {
 } as const;
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
 const API_TIMEOUT_MS = Math.max(15000, Number(process.env.NEXT_PUBLIC_API_TIMEOUT_MS || 20000));
+const API_COLD_START_TIMEOUT_MS = Math.max(70000, API_TIMEOUT_MS);
 const API_CACHE_TTL_MS = Number(process.env.NEXT_PUBLIC_API_CACHE_TTL_MS || 60000);
-const API_STALE_MAX_AGE_MS = 10 * 60 * 1000; // 10 phút giữ dữ liệu cũ để hiển thị tức thì (SWR)
-const API_CACHE_STORAGE_KEY = "bunchubeo_api_cache_v1";
+const API_STALE_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 giờ giữ dữ liệu cũ trong localStorage để mở tab mới hiển thị tức thì (SWR)
+const API_CACHE_STORAGE_PREFIX = "bunchubeo_api_cache_v2_";
+const LEGACY_API_CACHE_STORAGE_KEY = "bunchubeo_api_cache_v1";
 
 // ==========================================
 // Phân Quyền Nghiệp Vụ (RBAC)
@@ -206,7 +214,7 @@ export const authStorage = {
             localStorage.removeItem(USER_KEY);
             sessionStorage.removeItem(TOKEN_KEY);
             sessionStorage.removeItem(USER_KEY);
-            sessionStorage.removeItem(API_CACHE_STORAGE_KEY);
+            sessionStorage.removeItem(LEGACY_API_CACHE_STORAGE_KEY);
         } catch { }
         invalidateAllCache();
     },
@@ -254,20 +262,118 @@ type ApiResponse<T> = {
     success: boolean;
     data?: T;
     error?: string;
+    message?: string;
     details?: null;
     status?: number;
 };
 
+function extractApiErrorMessage(errorObj: Record<string, unknown>, status: number): string {
+    const rawMessage = errorObj.message;
+    if (typeof rawMessage === "string" && rawMessage.trim()) {
+        return rawMessage.trim();
+    }
+    if (Array.isArray(rawMessage)) {
+        const joined = rawMessage
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .join(", ");
+        if (joined) return joined;
+    }
+    if (typeof errorObj.error === "string" && errorObj.error.trim()) {
+        return errorObj.error.trim();
+    }
+    return `HTTP error ${status}`;
+}
+
 const pendingRequests = new Map<string, Promise<ApiResponse<unknown>>>();
 const responseCache = new Map<string, CacheEntry>();
-let isCacheHydrated = false;
+let hydratedCacheKey: string | null = null;
 let lastWarmupAt = 0;
+let hasServerResponded = false;
+let lastServerResponseAt = 0;
+const SERVER_IDLE_SLEEP_MS = 14 * 60 * 1000;
+let inFlightColdRequests = 0;
+let isWakingServer = false;
+let wakingDelayTimer: number | null = null;
+let keepAliveStarted = false;
+const coldStartListeners = new Set<(isWaking: boolean) => void>();
+
+function notifyColdStartListeners(waking: boolean): void {
+    if (isWakingServer === waking) return;
+    isWakingServer = waking;
+    for (const listener of coldStartListeners) {
+        try {
+            listener(waking);
+        } catch { }
+    }
+}
+
+export function subscribeColdStartStatus(listener: (isWaking: boolean) => void): () => void {
+    coldStartListeners.add(listener);
+    listener(isWakingServer);
+    return () => {
+        coldStartListeners.delete(listener);
+    };
+}
+
+function isServerLikelyCold(): boolean {
+    if (!hasServerResponded) return true;
+    return Date.now() - lastServerResponseAt > SERVER_IDLE_SLEEP_MS;
+}
+
+function markServerAlive(): void {
+    hasServerResponded = true;
+    lastServerResponseAt = Date.now();
+    if (typeof window !== "undefined" && wakingDelayTimer !== null) {
+        window.clearTimeout(wakingDelayTimer);
+        wakingDelayTimer = null;
+    }
+    notifyColdStartListeners(false);
+}
+
+function beginColdRequestTracking(): () => void {
+    inFlightColdRequests += 1;
+    if (
+        typeof window !== "undefined" &&
+        inFlightColdRequests === 1 &&
+        isServerLikelyCold() &&
+        wakingDelayTimer === null
+    ) {
+        wakingDelayTimer = window.setTimeout(() => {
+            wakingDelayTimer = null;
+            if (inFlightColdRequests > 0 && isServerLikelyCold()) {
+                notifyColdStartListeners(true);
+            }
+        }, 3500);
+    }
+
+    let ended = false;
+    return () => {
+        if (ended) return;
+        ended = true;
+        inFlightColdRequests = Math.max(0, inFlightColdRequests - 1);
+        if (inFlightColdRequests === 0) {
+            if (typeof window !== "undefined" && wakingDelayTimer !== null) {
+                window.clearTimeout(wakingDelayTimer);
+                wakingDelayTimer = null;
+            }
+            notifyColdStartListeners(false);
+        }
+    };
+}
+
+function getCacheStorageKey(): string {
+    const userId = authStorage.getUser()?.id;
+    return `${API_CACHE_STORAGE_PREFIX}${userId || "anon"}`;
+}
 
 function hydrateCacheFromStorage(): void {
-    if (isCacheHydrated || typeof window === "undefined") return;
-    isCacheHydrated = true;
+    if (typeof window === "undefined") return;
+    const storageKey = getCacheStorageKey();
+    if (hydratedCacheKey === storageKey) return;
+    responseCache.clear();
+    hydratedCacheKey = storageKey;
     try {
-        const raw = sessionStorage.getItem(API_CACHE_STORAGE_KEY);
+        const raw = localStorage.getItem(storageKey) || sessionStorage.getItem(LEGACY_API_CACHE_STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw) as Record<string, CacheEntry>;
         const now = Date.now();
@@ -275,7 +381,7 @@ function hydrateCacheFromStorage(): void {
             if (entry && typeof entry.expiresAt === "number" && now <= entry.expiresAt) {
                 responseCache.set(key, {
                     ...entry,
-                    stale: true, // Dữ liệu từ session trước hiển thị tức thì và tự động làm mới ngầm
+                    stale: true, // Dữ liệu từ lần mở trước hiển thị tức thì và tự động làm mới ngầm
                 });
             }
         }
@@ -289,7 +395,7 @@ function persistCacheToStorage(): void {
         const entries = Array.from(responseCache.entries())
             .filter(([, entry]) => now <= entry.expiresAt)
             .slice(-30);
-        sessionStorage.setItem(API_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+        localStorage.setItem(getCacheStorageKey(), JSON.stringify(Object.fromEntries(entries)));
     } catch { }
 }
 
@@ -351,9 +457,16 @@ export function markAllCacheStale(): void {
 
 export function invalidateAllCache(): void {
     responseCache.clear();
+    hydratedCacheKey = null;
     if (typeof window !== "undefined") {
         try {
-            sessionStorage.removeItem(API_CACHE_STORAGE_KEY);
+            sessionStorage.removeItem(LEGACY_API_CACHE_STORAGE_KEY);
+            for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith(API_CACHE_STORAGE_PREFIX)) {
+                    localStorage.removeItem(key);
+                }
+            }
         } catch { }
     }
 }
@@ -373,18 +486,43 @@ export function invalidateCacheByPrefix(prefix: string): void {
     }
 }
 
-export function warmupApiServer(): void {
+export function warmupApiServer(force: boolean = false): void {
     if (typeof window === "undefined" || !API_BASE_URL) return;
     const now = Date.now();
-    if (now - lastWarmupAt < 4 * 60 * 1000) return;
+    if (!force && now - lastWarmupAt < 4 * 60 * 1000) return;
     lastWarmupAt = now;
     try {
         void fetch(`${API_BASE_URL}/`, {
             method: "GET",
             mode: "no-cors",
             cache: "no-store",
-        }).catch(() => { });
+        })
+            .then(() => {
+                markServerAlive();
+            })
+            .catch(() => { });
     } catch { }
+}
+
+export function startServerKeepAlive(): void {
+    if (typeof window === "undefined" || !API_BASE_URL || keepAliveStarted) return;
+    keepAliveStarted = true;
+
+    const pingIfVisible = () => {
+        if (document.visibilityState === "visible") {
+            const idleFor = Date.now() - lastServerResponseAt;
+            if (!hasServerResponded || idleFor >= 9 * 60 * 1000) {
+                warmupApiServer(true);
+            }
+        }
+    };
+
+    window.setInterval(pingIfVisible, 9 * 60 * 1000);
+    document.addEventListener("visibilitychange", pingIfVisible);
+}
+
+if (typeof window !== "undefined") {
+    warmupApiServer();
 }
 
 async function fetchSingleAttempt<T>(
@@ -392,9 +530,11 @@ async function fetchSingleAttempt<T>(
     options: RequestInit,
     headers: Record<string, string>
 ): Promise<{ response?: ApiResponse<T>; retryable: boolean }> {
+    const timeoutMs = isServerLikelyCold() ? API_COLD_START_TIMEOUT_MS : API_TIMEOUT_MS;
+    const endColdTracking = beginColdRequestTracking();
     const controller = new AbortController();
     const timeoutId = typeof window !== "undefined"
-        ? window.setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+        ? window.setTimeout(() => controller.abort(), timeoutMs)
         : undefined;
 
     try {
@@ -404,6 +544,8 @@ async function fetchSingleAttempt<T>(
             credentials: "include",
             signal: controller.signal,
         });
+
+        markServerAlive();
 
         const rawText = await response.text();
         let json: Record<string, unknown> | unknown = {};
@@ -418,13 +560,30 @@ async function fetchSingleAttempt<T>(
         if (!response.ok) {
             const errorObj = (json && typeof json === "object") ? (json as Record<string, unknown>) : {};
             const retryable = response.status === 502 || response.status === 503 || response.status === 504;
+            const extractedMessage = extractApiErrorMessage(errorObj, response.status);
             return {
                 retryable,
                 response: {
                     success: false,
                     status: response.status,
-                    error: (typeof errorObj.error === "string" && errorObj.error) || `HTTP error ${response.status}`,
+                    error: extractedMessage,
+                    message: extractedMessage,
                     details: (errorObj.details as null | undefined) ?? undefined,
+                },
+            };
+        }
+
+        if (json && typeof json === "object" && "success" in json && (json as { success?: unknown }).success === false) {
+            const errorObj = json as Record<string, unknown>;
+            const extractedMessage = extractApiErrorMessage(errorObj, response.status);
+            return {
+                retryable: false,
+                response: {
+                    ...(json as ApiResponse<T>),
+                    success: false,
+                    status: response.status,
+                    error: extractedMessage,
+                    message: extractedMessage,
                 },
             };
         }
@@ -446,10 +605,10 @@ async function fetchSingleAttempt<T>(
     } catch (error) {
         if (error instanceof DOMException && error.name === "AbortError") {
             return {
-                retryable: true,
+                retryable: false,
                 response: {
                     success: false,
-                    error: `Yêu cầu API quá chậm, vui lòng thử lại sau (${Math.round(API_TIMEOUT_MS / 1000)}s).`,
+                    error: `Yêu cầu API quá thời gian chờ (${Math.round(timeoutMs / 1000)}s). Máy chủ có thể đang khởi động lại, vui lòng thử lại.`,
                 },
             };
         }
@@ -462,13 +621,18 @@ async function fetchSingleAttempt<T>(
             },
         };
     } finally {
+        endColdTracking();
         if (typeof window !== "undefined" && timeoutId) {
             window.clearTimeout(timeoutId);
         }
     }
 }
 
-async function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+async function fetchWithAuth<T>(
+    url: string,
+    options: RequestInit = {},
+    skipBranchHeader: boolean = false
+): Promise<ApiResponse<T>> {
     const method = (options.method || "GET").toUpperCase();
     const cacheKey = getRequestCacheKey(url, options);
 
@@ -499,6 +663,7 @@ async function fetchWithAuth<T>(url: string, options: RequestInit = {}): Promise
         }
         // ADMIN gửi thêm header x-branch-id cho các API nghiệp vụ (khi không phải auth/branches summary)
         if (
+            !skipBranchHeader &&
             currentUser?.role === "ADMIN" &&
             !url.startsWith("/api/auth/") &&
             !url.startsWith("/api/branches") &&
@@ -564,7 +729,6 @@ export const apiClient = {
                 };
                 token?: string;
                 accessToken?: string;
-                tenantId?: string;
                 branchId?: string;
                 branch?: Branch | null;
             }>(API_ENDPOINTS.AUTH.LOGIN, {
@@ -579,7 +743,6 @@ export const apiClient = {
             const payload = (res.data ?? (res as {
                 accessToken?: string;
                 token?: string;
-                tenantId?: string;
                 branchId?: string;
                 branch?: Branch | null;
                 user?: Partial<User> & {
@@ -597,7 +760,6 @@ export const apiClient = {
                 };
                 token?: string;
                 accessToken?: string;
-                tenantId?: string;
                 branchId?: string;
                 branch?: Branch | null;
             } | undefined;
@@ -616,7 +778,6 @@ export const apiClient = {
                     role: backendUser.role || "STAFF",
                     status: backendUser.status || (backendUser.active === false ? "INACTIVE" : "ACTIVE"),
                     phone: backendUser.phone,
-                    tenantId: backendUser.tenantId ?? payload?.tenantId ?? null,
                     branchId: resolvedBranchId,
                     branchName: resolvedBranchName,
                     branch: resolvedBranch,
@@ -642,13 +803,11 @@ export const apiClient = {
         },
         async me(): Promise<ApiResponse<{
             user: User;
-            tenantId: string | null;
             branchId: string | null;
             branch: User["branch"];
         }>> {
             const res = await fetchWithAuth<{
                 user?: Partial<User> & { username?: string; active?: boolean };
-                tenantId?: string | null;
                 branchId?: string | null;
                 branch?: Branch | null;
             }>(API_ENDPOINTS.AUTH.ME);
@@ -671,7 +830,6 @@ export const apiClient = {
                 role: backendUser.role || currentStored?.role || "STAFF",
                 status: backendUser.status || currentStored?.status || "ACTIVE",
                 phone: backendUser.phone ?? currentStored?.phone,
-                tenantId: raw.tenantId ?? backendUser.tenantId ?? currentStored?.tenantId ?? null,
                 branchId: resolvedBranchId,
                 branchName: resolvedBranchName,
                 branch: resolvedBranch,
@@ -683,7 +841,6 @@ export const apiClient = {
                 success: true,
                 data: {
                     user: mergedUser,
-                    tenantId: mergedUser.tenantId ?? null,
                     branchId: resolvedBranchId,
                     branch: resolvedBranch,
                 },
@@ -708,6 +865,9 @@ export const apiClient = {
             return fetchWithAuth(API_ENDPOINTS.AUTH.LOGOUT, { method: "POST" });
         },
         async getUsers(branchId?: string) {
+            if (branchId === "ALL") {
+                return fetchWithAuth<User[]>(API_ENDPOINTS.AUTH.USERS, {}, true);
+            }
             return fetchWithAuth<User[]>(withBranchQuery(API_ENDPOINTS.AUTH.USERS, branchId));
         },
         async register(data: {
@@ -1008,74 +1168,319 @@ export const apiClient = {
         },
     },
     attendance: {
-        async getAttendance(employeeId?: string, branchId?: string) {
+        async getAttendance(
+            filtersOrEmployeeId?:
+                | string
+                | {
+                    employeeId?: string;
+                    month?: string;
+                    from?: string;
+                    to?: string;
+                    approvalStatus?: AttendanceApprovalStatus;
+                    branchId?: string;
+                },
+            legacyBranchId?: string
+        ) {
+            const filters =
+                typeof filtersOrEmployeeId === "string" || filtersOrEmployeeId === undefined
+                    ? { employeeId: filtersOrEmployeeId, branchId: legacyBranchId }
+                    : filtersOrEmployeeId;
             const params = new URLSearchParams();
-            if (employeeId) params.append("employeeId", employeeId);
-            const activeBranch = getActiveBranchId(branchId);
+            if (filters.employeeId) params.append("employeeId", filters.employeeId);
+            if (filters.month) params.append("month", filters.month);
+            if (filters.from) params.append("from", filters.from);
+            if (filters.to) params.append("to", filters.to);
+            if (filters.approvalStatus) params.append("approvalStatus", filters.approvalStatus);
+            const activeBranch = getActiveBranchId(filters.branchId);
             if (activeBranch) params.append("branchId", activeBranch);
             const query = params.toString();
-            return fetchWithAuth<EmployeeAttendance[]>(`${API_ENDPOINTS.ATTENDANCE.LIST}${query ? `?${query}` : ""}`);
+            const response = await fetchWithAuth<
+                EmployeeAttendance[] | { records?: EmployeeAttendance[]; items?: EmployeeAttendance[]; attendance?: EmployeeAttendance[] }
+            >(`${API_ENDPOINTS.ATTENDANCE.LIST}${query ? `?${query}` : ""}`);
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const raw = response.data;
+            const list = Array.isArray(raw)
+                ? raw
+                : Array.isArray(raw?.records)
+                    ? raw.records
+                    : Array.isArray(raw?.items)
+                        ? raw.items
+                        : Array.isArray(raw?.attendance)
+                            ? raw.attendance
+                            : [];
+            return {
+                ...response,
+                data: list,
+            };
         },
-        async checkIn(data: Partial<EmployeeAttendance> & { employeeId: string; checkIn?: string; note?: string }) {
-            const response = await fetchWithAuth<EmployeeAttendance>(API_ENDPOINTS.ATTENDANCE.CHECK_IN, {
-                method: "POST",
-                body: JSON.stringify(data),
-            });
+        async getSummary(filters: {
+            month?: string;
+            from?: string;
+            to?: string;
+            employeeId?: string;
+            branchId?: string;
+        } = {}) {
+            const params = new URLSearchParams();
+            if (filters.month) params.append("month", filters.month);
+            if (filters.from) params.append("from", filters.from);
+            if (filters.to) params.append("to", filters.to);
+            if (filters.employeeId) params.append("employeeId", filters.employeeId);
+            const activeBranch = getActiveBranchId(filters.branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            const response = await fetchWithAuth<AttendanceSummary | { summary?: AttendanceSummary }>(
+                `${API_ENDPOINTS.ATTENDANCE.SUMMARY}${query ? `?${query}` : ""}`
+            );
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const summary = ("summary" in response.data && response.data.summary)
+                ? response.data.summary
+                : (response.data as AttendanceSummary);
+            return {
+                ...response,
+                data: summary,
+            };
+        },
+        async checkIn(data: Partial<EmployeeAttendance> & { employeeId?: string; checkIn?: string; note?: string }) {
+            const response = await fetchWithAuth<EmployeeAttendance | { attendance?: EmployeeAttendance }>(
+                API_ENDPOINTS.ATTENDANCE.CHECK_IN,
+                {
+                    method: "POST",
+                    body: JSON.stringify(data),
+                }
+            );
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.SUMMARY);
             }
-            return response;
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const record = ("attendance" in response.data && response.data.attendance)
+                ? response.data.attendance
+                : (response.data as EmployeeAttendance);
+            return { ...response, data: record };
         },
-        async checkOut(data: Partial<EmployeeAttendance> & { employeeId: string; checkOut?: string; note?: string }) {
-            const response = await fetchWithAuth<EmployeeAttendance>(API_ENDPOINTS.ATTENDANCE.CHECK_OUT, {
-                method: "POST",
-                body: JSON.stringify(data),
-            });
+        async checkOut(data: Partial<EmployeeAttendance> & { employeeId?: string; checkOut?: string; note?: string }) {
+            const response = await fetchWithAuth<EmployeeAttendance | { attendance?: EmployeeAttendance }>(
+                API_ENDPOINTS.ATTENDANCE.CHECK_OUT,
+                {
+                    method: "POST",
+                    body: JSON.stringify(data),
+                }
+            );
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.SUMMARY);
             }
-            return response;
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const record = ("attendance" in response.data && response.data.attendance)
+                ? response.data.attendance
+                : (response.data as EmployeeAttendance);
+            return { ...response, data: record };
+        },
+        async updateAttendance(id: string, data: UpdateAttendanceInput) {
+            const response = await fetchWithAuth<EmployeeAttendance | { attendance?: EmployeeAttendance }>(
+                API_ENDPOINTS.ATTENDANCE.ITEM_BY_ID(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(data),
+                }
+            );
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.SUMMARY);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const record = ("attendance" in response.data && response.data.attendance)
+                ? response.data.attendance
+                : (response.data as EmployeeAttendance);
+            return { ...response, data: record };
+        },
+        async approveAttendance(id: string, data: UpdateAttendanceInput = {}) {
+            const response = await fetchWithAuth<EmployeeAttendance | { attendance?: EmployeeAttendance }>(
+                API_ENDPOINTS.ATTENDANCE.APPROVE(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(data),
+                }
+            );
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.ATTENDANCE.SUMMARY);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const record = ("attendance" in response.data && response.data.attendance)
+                ? response.data.attendance
+                : (response.data as EmployeeAttendance);
+            return { ...response, data: record };
         },
     },
     payroll: {
         async getPayrolls(employeeId?: string, month?: string, branchId?: string) {
             const params = new URLSearchParams();
             if (employeeId) params.append("employeeId", employeeId);
-            if (month) params.append("month", month);
+            const targetMonth = month || new Date().toISOString().slice(0, 7);
+            params.append("month", targetMonth);
             const activeBranch = getActiveBranchId(branchId);
             if (activeBranch) params.append("branchId", activeBranch);
             const query = params.toString();
-            const response = await fetchWithAuth<EmployeePayroll[] | EmployeePayroll>(
-                `${API_ENDPOINTS.PAYROLL.LIST}${query ? `?${query}` : ""}`,
-            );
+            const response = await fetchWithAuth<
+                EmployeePayroll[] | EmployeePayroll | { payrolls?: EmployeePayroll[]; payroll?: EmployeePayroll }
+            >(`${API_ENDPOINTS.PAYROLL.LIST}?${query}`);
             if (!response.success || response.data === undefined) {
                 return { ...response, data: undefined };
             }
 
+            const raw = response.data;
+            const list = Array.isArray(raw)
+                ? raw
+                : raw && typeof raw === "object" && "payrolls" in raw && Array.isArray(raw.payrolls)
+                    ? raw.payrolls
+                    : raw && typeof raw === "object" && "payroll" in raw && raw.payroll
+                        ? [raw.payroll]
+                        : raw
+                            ? [raw as EmployeePayroll]
+                            : [];
+
             return {
                 ...response,
-                data: Array.isArray(response.data) ? response.data : [response.data],
+                data: list,
+            };
+        },
+        async getMyPayrolls(month?: string, branchId?: string) {
+            const params = new URLSearchParams();
+            if (month) params.append("month", month);
+            const activeBranch = getActiveBranchId(branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            const response = await fetchWithAuth<
+                EmployeePayroll[] | EmployeePayroll | { payrolls?: EmployeePayroll[]; payroll?: EmployeePayroll } | null
+            >(`${API_ENDPOINTS.PAYROLL.MY}${query ? `?${query}` : ""}`);
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+
+            const raw = response.data;
+            const list = Array.isArray(raw)
+                ? raw
+                : raw && typeof raw === "object" && "payrolls" in raw && Array.isArray(raw.payrolls)
+                    ? raw.payrolls
+                    : raw && typeof raw === "object" && "payroll" in raw && raw.payroll
+                        ? [raw.payroll]
+                        : raw
+                            ? [raw as EmployeePayroll]
+                            : [];
+
+            return {
+                ...response,
+                data: list,
             };
         },
         async calculate(data: CalculatePayrollInput) {
-            const response = await fetchWithAuth<EmployeePayroll>(API_ENDPOINTS.PAYROLL.CALCULATE, {
-                method: "POST",
-                body: JSON.stringify(data),
-            });
+            const response = await fetchWithAuth<EmployeePayroll | { payroll?: EmployeePayroll }>(
+                API_ENDPOINTS.PAYROLL.CALCULATE,
+                {
+                    method: "POST",
+                    body: JSON.stringify(data),
+                },
+            );
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
             }
-            return response;
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const payroll = ("payroll" in response.data && response.data.payroll)
+                ? response.data.payroll
+                : (response.data as EmployeePayroll);
+            return {
+                ...response,
+                data: payroll,
+            };
+        },
+        async updatePayroll(id: string, data: UpdatePayrollInput) {
+            const response = await fetchWithAuth<EmployeePayroll | { payroll?: EmployeePayroll }>(
+                API_ENDPOINTS.PAYROLL.ITEM_BY_ID(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(data),
+                },
+            );
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const payroll = ("payroll" in response.data && response.data.payroll)
+                ? response.data.payroll
+                : (response.data as EmployeePayroll);
+            return {
+                ...response,
+                data: payroll,
+            };
         },
         async confirm(id: string, note?: string) {
-            const response = await fetchWithAuth<EmployeePayroll>(API_ENDPOINTS.PAYROLL.CONFIRM(id), {
-                method: "PATCH",
-                body: JSON.stringify({ note }),
-            });
+            const response = await fetchWithAuth<EmployeePayroll | { payroll?: EmployeePayroll }>(
+                API_ENDPOINTS.PAYROLL.CONFIRM(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(note ? { note } : {}),
+                },
+            );
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
             }
-            return response;
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const payroll = ("payroll" in response.data && response.data.payroll)
+                ? response.data.payroll
+                : (response.data as EmployeePayroll);
+            return {
+                ...response,
+                data: payroll,
+            };
+        },
+        async pay(id: string, note?: string) {
+            const response = await fetchWithAuth<EmployeePayroll | { payroll?: EmployeePayroll }>(
+                API_ENDPOINTS.PAYROLL.PAY(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(note ? { note } : {}),
+                },
+            );
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.PAYROLL.MY);
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const payroll = ("payroll" in response.data && response.data.payroll)
+                ? response.data.payroll
+                : (response.data as EmployeePayroll);
+            return {
+                ...response,
+                data: payroll,
+            };
         },
     },
     orders: {
@@ -1258,7 +1663,6 @@ export const apiClient = {
             return response;
         },
         async createBranch(data: CreateBranchInput) {
-            // Không gửi tenantId trong request body; backend tự lấy tenant từ session đăng nhập
             const payload: CreateBranchInput = {
                 code: data.code,
                 name: data.name,
@@ -1291,7 +1695,6 @@ export const apiClient = {
             };
         },
         async updateBranch(id: string, data: UpdateBranchInput) {
-            // Chỉ gửi các trường được phép cập nhật một phần (không gửi tenantId)
             const payload: UpdateBranchInput = {
                 ...(data.code !== undefined ? { code: data.code } : {}),
                 ...(data.name !== undefined ? { name: data.name } : {}),

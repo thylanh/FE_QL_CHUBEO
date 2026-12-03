@@ -1,10 +1,19 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useAuth } from "@/context/AuthContext";
 import { useBranch } from "@/context/BranchContext";
-import type { AttendanceStatus, Employee, EmployeeAttendance, EmployeePayroll, EmployeeStatus } from "@/type/interface";
+import type {
+  AttendanceApprovalStatus,
+  AttendanceStatus,
+  AttendanceSummary,
+  Employee,
+  EmployeeAttendance,
+  EmployeePayroll,
+  EmployeeStatus,
+  UpdateAttendanceInput,
+} from "@/type/interface";
 
 const statusClasses: Record<EmployeeStatus, string> = {
   ACTIVE: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20",
@@ -26,6 +35,33 @@ const attendanceStatusLabels: Record<AttendanceStatus, string> = {
   OFF: "Nghỉ",
   HOLIDAY: "Ngày lễ",
 };
+
+const approvalStatusLabels: Record<AttendanceApprovalStatus, string> = {
+  PENDING: "Chờ duyệt",
+  APPROVED: "Đã duyệt",
+  REJECTED: "Từ chối",
+};
+
+const approvalStatusClasses: Record<AttendanceApprovalStatus, string> = {
+  PENDING: "bg-amber-50 text-amber-700 ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20",
+  APPROVED: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20",
+  REJECTED: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-500/10 dark:text-red-300 dark:ring-red-500/20",
+};
+
+function toDateTimeLocalValue(value?: string | null): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const offset = date.getTimezoneOffset();
+  const local = new Date(date.getTime() - offset * 60 * 1000);
+  return local.toISOString().slice(0, 16);
+}
+
+function formatMinutesAsHours(minutes?: number): string {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) return "0 giờ";
+  const hours = minutes / 60;
+  return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} giờ`;
+}
 
 function formatCurrency(value?: number | null) {
   if (typeof value !== "number" || Number.isNaN(value)) return "0đ";
@@ -72,6 +108,22 @@ function getInitials(name?: string | null) {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
+function dedupeEmployeesById(list: Employee[]): Employee[] {
+  const seen = new Set<string>();
+  const result: Employee[] = [];
+  for (const emp of list) {
+    if (!emp?.id) {
+      if (emp) result.push(emp);
+      continue;
+    }
+    if (!seen.has(emp.id)) {
+      seen.add(emp.id);
+      result.push(emp);
+    }
+  }
+  return result;
+}
+
 export default function EmployeeManagement() {
   const { user } = useAuth();
   const { currentBranchId } = useBranch();
@@ -82,22 +134,66 @@ export default function EmployeeManagement() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attendanceRecords, setAttendanceRecords] = useState<EmployeeAttendance[]>([]);
+  const [selectedAttendanceList, setSelectedAttendanceList] = useState<EmployeeAttendance[]>([]);
+  const [attendanceSummary, setAttendanceSummary] = useState<AttendanceSummary | null>(null);
+  const [attendanceMonth, setAttendanceMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [approvalFilter, setApprovalFilter] = useState<"" | AttendanceApprovalStatus>("");
+  const [attendanceError, setAttendanceError] = useState<string | null>(null);
+  const [attendanceNotice, setAttendanceNotice] = useState<string | null>(null);
+  const [editingAttendance, setEditingAttendance] = useState<EmployeeAttendance | null>(null);
+  const [editCheckIn, setEditCheckIn] = useState("");
+  const [editCheckOut, setEditCheckOut] = useState("");
+  const [editTotalMinutes, setEditTotalMinutes] = useState("");
+  const [editOvertimeMinutes, setEditOvertimeMinutes] = useState("");
+  const [editReason, setEditReason] = useState("");
+  const [editApprovalStatus, setEditApprovalStatus] = useState<AttendanceApprovalStatus>("PENDING");
+  const [isSavingAttendance, setIsSavingAttendance] = useState(false);
+  const [approvingAttendanceId, setApprovingAttendanceId] = useState<string | null>(null);
+
   const [payrollRecords, setPayrollRecords] = useState<EmployeePayroll[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
   const [isPayrollFormOpen, setIsPayrollFormOpen] = useState(false);
   const [payrollMonth, setPayrollMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [hourlyRate, setHourlyRate] = useState("");
-  const [baseSalary, setBaseSalary] = useState("");
   const [bonus, setBonus] = useState("");
   const [deduction, setDeduction] = useState("");
   const [payrollError, setPayrollError] = useState<string | null>(null);
+  const [payrollNotice, setPayrollNotice] = useState<string | null>(null);
   const [isCreatingPayroll, setIsCreatingPayroll] = useState(false);
+  const [isPayingPayroll, setIsPayingPayroll] = useState(false);
+
+  const loadSelectedEmployeeAttendance = useCallback(
+    async (empId: string) => {
+      const [listRes, summaryRes] = await Promise.all([
+        apiClient.attendance.getAttendance({
+          employeeId: empId,
+          month: attendanceMonth || undefined,
+          approvalStatus: approvalFilter || undefined,
+          branchId: currentBranchId,
+        }),
+        apiClient.attendance.getSummary({
+          employeeId: empId,
+          month: attendanceMonth || undefined,
+          branchId: currentBranchId,
+        }),
+      ]);
+      if (listRes.success && listRes.data) {
+        setSelectedAttendanceList(listRes.data);
+      }
+      if (summaryRes.success && summaryRes.data) {
+        setAttendanceSummary(summaryRes.data);
+      }
+    },
+    [attendanceMonth, approvalFilter, currentBranchId]
+  );
 
   const loadAttendanceData = async () => {
-    const response = await apiClient.attendance.getAttendance();
+    const response = await apiClient.attendance.getAttendance(undefined, currentBranchId);
     if (response.success && response.data) {
       const list = Array.isArray(response.data) ? response.data : [response.data];
       setAttendanceRecords(list as EmployeeAttendance[]);
+    }
+    if (selectedEmployeeId) {
+      await loadSelectedEmployeeAttendance(selectedEmployeeId);
     }
   };
 
@@ -115,7 +211,8 @@ export default function EmployeeManagement() {
         withBranchQuery(API_ENDPOINTS.ATTENDANCE.LIST, currentBranchId)
       );
       if (cachedEmployees) {
-        setEmployees(Array.isArray(cachedEmployees) ? cachedEmployees : [cachedEmployees]);
+        const list = Array.isArray(cachedEmployees) ? cachedEmployees : [cachedEmployees];
+        setEmployees(dedupeEmployeesById(list));
         setLoading(false);
       } else {
         setLoading(true);
@@ -132,7 +229,7 @@ export default function EmployeeManagement() {
 
       if (employeeResponse.success && employeeResponse.data) {
         const list = Array.isArray(employeeResponse.data) ? employeeResponse.data : [employeeResponse.data];
-        setEmployees(list as Employee[]);
+        setEmployees(dedupeEmployeesById(list as Employee[]));
       } else if (!cachedEmployees) {
         setError(employeeResponse.error || "Không thể tải danh sách nhân viên.");
       }
@@ -150,6 +247,48 @@ export default function EmployeeManagement() {
 
   useEffect(() => {
     let isMounted = true;
+    if (!selectedEmployeeId) {
+      return () => {
+        isMounted = false;
+      };
+    }
+
+    const fetchAttendanceDetail = async () => {
+      const [listRes, summaryRes] = await Promise.all([
+        apiClient.attendance.getAttendance({
+          employeeId: selectedEmployeeId,
+          month: attendanceMonth || undefined,
+          approvalStatus: approvalFilter || undefined,
+          branchId: currentBranchId,
+        }),
+        apiClient.attendance.getSummary({
+          employeeId: selectedEmployeeId,
+          month: attendanceMonth || undefined,
+          branchId: currentBranchId,
+        }),
+      ]);
+      if (!isMounted) return;
+      if (listRes.success && listRes.data) {
+        setSelectedAttendanceList(listRes.data);
+        setAttendanceError(null);
+      } else {
+        setAttendanceError(listRes.error || "Không thể tải lịch sử chấm công.");
+      }
+      if (summaryRes.success && summaryRes.data) {
+        setAttendanceSummary(summaryRes.data);
+      } else {
+        setAttendanceSummary(null);
+      }
+    };
+
+    void fetchAttendanceDetail();
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedEmployeeId, attendanceMonth, approvalFilter, currentBranchId]);
+
+  useEffect(() => {
+    let isMounted = true;
 
     if (!selectedEmployeeId) {
       return () => {
@@ -160,7 +299,8 @@ export default function EmployeeManagement() {
     const loadPayroll = async () => {
       const response = await apiClient.payroll.getPayrolls(
         selectedEmployeeId,
-        new Date().toISOString().slice(0, 7),
+        payrollMonth || undefined,
+        currentBranchId,
       );
       if (!isMounted) return;
 
@@ -183,7 +323,7 @@ export default function EmployeeManagement() {
     return () => {
       isMounted = false;
     };
-  }, [selectedEmployeeId]);
+  }, [selectedEmployeeId, payrollMonth, currentBranchId]);
 
   const filteredEmployees = useMemo(() => {
     return employees.filter((employee) => {
@@ -203,8 +343,33 @@ export default function EmployeeManagement() {
   const totalInactive = employees.filter((employee) => employee.status === "INACTIVE").length;
   const totalResigned = employees.filter((employee) => employee.status === "RESIGNED").length;
   const selectedEmployee = employees.find((employee) => employee.id === selectedEmployeeId) ?? null;
-  const selectedAttendance = attendanceRecords.filter((record) => record.employeeId === selectedEmployeeId);
+  const selectedAttendance =
+    selectedAttendanceList.length > 0 || attendanceMonth || approvalFilter
+      ? selectedAttendanceList
+      : attendanceRecords.filter((record) => record.employeeId === selectedEmployeeId);
   const selectedPayroll = payrollRecords.filter((record) => record.employeeId === selectedEmployeeId);
+  const targetMonthPayroll = selectedPayroll.find((record) => record.month === payrollMonth.trim()) ?? null;
+  const isTargetMonthLocked = Boolean(
+    targetMonthPayroll && (targetMonthPayroll.status === "CONFIRMED" || targetMonthPayroll.status === "PAID")
+  );
+
+  const openPayrollForm = (existingPayroll?: EmployeePayroll | null) => {
+    if (existingPayroll && (existingPayroll.status === "CONFIRMED" || existingPayroll.status === "PAID")) {
+      setPayrollError("Bảng lương đã được nhân viên xác nhận hoặc thanh toán nên không thể chỉnh sửa.");
+      return;
+    }
+    setPayrollError(null);
+    setPayrollNotice(null);
+    if (existingPayroll) {
+      setPayrollMonth(existingPayroll.month);
+      setBonus(String(existingPayroll.bonus ?? 0));
+      setDeduction(String(existingPayroll.deduction ?? 0));
+    } else {
+      setBonus("");
+      setDeduction("");
+    }
+    setIsPayrollFormOpen(true);
+  };
 
   const handleCreatePayroll = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -213,53 +378,228 @@ export default function EmployeeManagement() {
       return;
     }
 
-    const optionalAmounts = [
-      ["hourlyRate", hourlyRate],
-      ["baseSalary", baseSalary],
-      ["bonus", bonus],
-      ["deduction", deduction],
-    ] as const;
-    const parsedAmounts: Partial<Record<(typeof optionalAmounts)[number][0], number>> = {};
-    for (const [field, value] of optionalAmounts) {
-      if (value === "") continue;
-      const amount = Number(value);
-      if (!Number.isFinite(amount) || amount < 0) {
-        setPayrollError("Các khoản lương phải là số không âm.");
-        return;
-      }
-      parsedAmounts[field] = amount;
+    const normalizedMonth = payrollMonth.trim();
+    if (!/^\d{4}-\d{2}$/.test(normalizedMonth)) {
+      setPayrollError("Vui lòng chọn tháng tính lương hợp lệ (YYYY-MM).");
+      return;
+    }
+
+    const existingForMonth = selectedPayroll.find((record) => record.month === normalizedMonth);
+    if (existingForMonth && (existingForMonth.status === "CONFIRMED" || existingForMonth.status === "PAID")) {
+      setPayrollError("Bảng lương tháng này đã được nhân viên xác nhận hoặc thanh toán, không thể chỉnh sửa.");
+      return;
+    }
+
+    const parsedBonus = bonus.trim() === "" ? 0 : Number(bonus);
+    const parsedDeduction = deduction.trim() === "" ? 0 : Number(deduction);
+    if (
+      !Number.isFinite(parsedBonus) ||
+      parsedBonus < 0 ||
+      !Number.isFinite(parsedDeduction) ||
+      parsedDeduction < 0
+    ) {
+      setPayrollError("Tiền thưởng và tiền khấu trừ phải là số không âm.");
+      return;
     }
 
     setIsCreatingPayroll(true);
     setPayrollError(null);
+    setPayrollNotice(null);
+    const hourlyRateFromBaseSalary =
+      selectedEmployee?.baseSalary != null && Number.isFinite(Number(selectedEmployee.baseSalary))
+        ? Math.max(0, Number(selectedEmployee.baseSalary))
+        : undefined;
     try {
-      const response = await apiClient.payroll.calculate({
-        employeeId: selectedEmployeeId,
-        ...(payrollMonth ? { month: payrollMonth } : {}),
-        ...parsedAmounts,
-      });
+      const response =
+        existingForMonth && existingForMonth.id
+          ? await apiClient.payroll.updatePayroll(existingForMonth.id, {
+            ...(hourlyRateFromBaseSalary !== undefined ? { hourlyRate: hourlyRateFromBaseSalary } : {}),
+            bonus: parsedBonus,
+            deduction: parsedDeduction,
+          })
+          : await apiClient.payroll.calculate({
+            employeeId: selectedEmployeeId,
+            month: normalizedMonth,
+            ...(hourlyRateFromBaseSalary !== undefined ? { hourlyRate: hourlyRateFromBaseSalary } : {}),
+            bonus: parsedBonus,
+            deduction: parsedDeduction,
+          });
 
       if (!response.success) {
         setPayrollError(response.error || "Không thể tạo bảng lương.");
         return;
       }
 
-      const payrollResponse = await apiClient.payroll.getPayrolls(selectedEmployeeId, payrollMonth);
-      if (!payrollResponse.success || !payrollResponse.data) {
-        setPayrollError(payrollResponse.error || "Đã tạo lương nhưng không thể tải lại bảng lương.");
-        return;
+      const createdPayroll = response.data;
+      if (createdPayroll && createdPayroll.id) {
+        setPayrollRecords((current) => {
+          const withoutDuplicate = current.filter(
+            (item) => item.id !== createdPayroll.id && !(item.employeeId === createdPayroll.employeeId && item.month === createdPayroll.month)
+          );
+          return [createdPayroll, ...withoutDuplicate];
+        });
       }
 
-      setPayrollRecords(payrollResponse.data);
+      const payrollResponse = await apiClient.payroll.getPayrolls(
+        selectedEmployeeId,
+        normalizedMonth,
+        currentBranchId,
+      );
+      if (payrollResponse.success && Array.isArray(payrollResponse.data) && payrollResponse.data.length > 0) {
+        setPayrollRecords(payrollResponse.data);
+      }
+
       setIsPayrollFormOpen(false);
-      setHourlyRate("");
-      setBaseSalary("");
       setBonus("");
       setDeduction("");
+      setPayrollNotice(
+        existingForMonth
+          ? `Đã cập nhật bảng lương ${formatPayrollMonth(normalizedMonth)}.`
+          : `Đã tạo bảng lương ${formatPayrollMonth(normalizedMonth)}.`
+      );
     } catch (createError) {
       setPayrollError(createError instanceof Error ? createError.message : "Đã xảy ra lỗi khi tạo lương.");
     } finally {
       setIsCreatingPayroll(false);
+    }
+  };
+
+  const handlePayPayroll = async (payroll: EmployeePayroll) => {
+    if (payroll.status === "PAID") return;
+    setIsPayingPayroll(true);
+    setPayrollError(null);
+    setPayrollNotice(null);
+    try {
+      const response = await apiClient.payroll.pay(payroll.id);
+      if (!response.success) {
+        setPayrollError(response.error || "Không thể đánh dấu đã thanh toán.");
+        return;
+      }
+      const updated = response.data?.id ? response.data : { ...payroll, status: "PAID" as const };
+      setPayrollRecords((current) =>
+        current.map((item) => (item.id === payroll.id ? updated : item))
+      );
+      setPayrollNotice(`Đã thanh toán bảng lương ${formatPayrollMonth(payroll.month)}.`);
+    } catch (payError) {
+      setPayrollError(payError instanceof Error ? payError.message : "Đã xảy ra lỗi khi thanh toán lương.");
+    } finally {
+      setIsPayingPayroll(false);
+    }
+  };
+
+  const openEditAttendanceModal = (record: EmployeeAttendance) => {
+    setEditingAttendance(record);
+    setEditCheckIn(toDateTimeLocalValue(record.checkIn));
+    setEditCheckOut(toDateTimeLocalValue(record.checkOut));
+    setEditTotalMinutes(record.totalMinutes != null ? String(record.totalMinutes) : "");
+    setEditOvertimeMinutes(record.overtimeMinutes != null ? String(record.overtimeMinutes) : "");
+    setEditReason(record.reason || record.note || "");
+    setEditApprovalStatus(record.approvalStatus || "PENDING");
+    setAttendanceError(null);
+    setAttendanceNotice(null);
+  };
+
+  const buildAttendanceUpdatePayload = (): UpdateAttendanceInput | null => {
+    const payload: UpdateAttendanceInput = {};
+    if (editCheckIn) {
+      const d = new Date(editCheckIn);
+      if (Number.isNaN(d.getTime())) {
+        setAttendanceError("Thời gian Check-in không hợp lệ.");
+        return null;
+      }
+      payload.checkIn = d.toISOString();
+    }
+    if (editCheckOut) {
+      const d = new Date(editCheckOut);
+      if (Number.isNaN(d.getTime())) {
+        setAttendanceError("Thời gian Check-out không hợp lệ.");
+        return null;
+      }
+      payload.checkOut = d.toISOString();
+    }
+    if (editTotalMinutes.trim() !== "") {
+      const mins = Number(editTotalMinutes);
+      if (!Number.isFinite(mins) || mins < 0) {
+        setAttendanceError("Tổng phút làm phải là số không âm.");
+        return null;
+      }
+      payload.totalMinutes = Math.round(mins);
+    }
+    if (editOvertimeMinutes.trim() !== "") {
+      const ot = Number(editOvertimeMinutes);
+      if (!Number.isFinite(ot) || ot < 0) {
+        setAttendanceError("Số phút tăng ca phải là số không âm.");
+        return null;
+      }
+      payload.overtimeMinutes = Math.round(ot);
+    }
+    const trimmedReason = editReason.trim();
+    if (trimmedReason) {
+      payload.reason = trimmedReason;
+      payload.note = trimmedReason;
+    }
+    payload.approvalStatus = editApprovalStatus;
+    return payload;
+  };
+
+  const handleSaveAttendance = async (approveImmediately: boolean) => {
+    if (!editingAttendance?.id) {
+      setAttendanceError("Không tìm thấy mã bản ghi chấm công để cập nhật.");
+      return;
+    }
+    const payload = buildAttendanceUpdatePayload();
+    if (!payload) return;
+
+    setIsSavingAttendance(true);
+    setAttendanceError(null);
+    setAttendanceNotice(null);
+    try {
+      const response = approveImmediately
+        ? await apiClient.attendance.approveAttendance(editingAttendance.id, {
+          ...payload,
+          approvalStatus: "APPROVED",
+        })
+        : await apiClient.attendance.updateAttendance(editingAttendance.id, payload);
+
+      if (!response.success) {
+        setAttendanceError(response.error || "Không thể cập nhật chấm công.");
+        return;
+      }
+      setEditingAttendance(null);
+      setAttendanceNotice(
+        approveImmediately ? "Đã chỉnh sửa và duyệt công thành công." : "Đã cập nhật dữ liệu chấm công."
+      );
+      if (selectedEmployeeId) {
+        await loadSelectedEmployeeAttendance(selectedEmployeeId);
+      }
+    } catch {
+      setAttendanceError("Lỗi kết nối khi cập nhật chấm công.");
+    } finally {
+      setIsSavingAttendance(false);
+    }
+  };
+
+  const handleQuickApproveAttendance = async (record: EmployeeAttendance) => {
+    if (!record.id) return;
+    setApprovingAttendanceId(record.id);
+    setAttendanceError(null);
+    setAttendanceNotice(null);
+    try {
+      const response = await apiClient.attendance.approveAttendance(record.id, {
+        approvalStatus: "APPROVED",
+      });
+      if (!response.success) {
+        setAttendanceError(response.error || "Không thể duyệt bản ghi chấm công.");
+        return;
+      }
+      setAttendanceNotice("Đã duyệt chấm công.");
+      if (selectedEmployeeId) {
+        await loadSelectedEmployeeAttendance(selectedEmployeeId);
+      }
+    } catch {
+      setAttendanceError("Lỗi kết nối khi duyệt chấm công.");
+    } finally {
+      setApprovingAttendanceId(null);
     }
   };
 
@@ -450,9 +790,9 @@ export default function EmployeeManagement() {
                   </td>
                 </tr>
               ) : (
-                filteredEmployees.map((employee) => (
+                filteredEmployees.map((employee, index) => (
                   <tr
-                    key={employee.id}
+                    key={`${employee.id || "employee"}-${index}`}
                     className={`cursor-pointer transition hover:bg-amber-50/30 dark:hover:bg-white/[0.02] ${selectedEmployeeId === employee.id ? "bg-amber-50/40 dark:bg-amber-500/10" : ""}`}
                     onClick={() => setSelectedEmployeeId((current) => (current === employee.id ? null : employee.id))}
                   >
@@ -519,12 +859,177 @@ export default function EmployeeManagement() {
       {selectedEmployee && (
         <section className="grid gap-6 xl:grid-cols-2">
           <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-white/[0.03]">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Chấm công - {selectedEmployee.fullName}</h3>
-                <p className="text-sm text-gray-500 dark:text-gray-400">Lịch sử check-in / check-out của nhân viên được chọn</p>
+                <p className="text-sm text-gray-500 dark:text-gray-400">
+                  Vào sau 08:30 tính đi muộn · Làm trên 8 giờ tính tăng ca
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="month"
+                  aria-label="Lọc chấm công theo tháng"
+                  value={attendanceMonth}
+                  onChange={(event) => setAttendanceMonth(event.target.value)}
+                  className="h-9 rounded-xl border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 outline-none focus:border-amber-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                />
+                <select
+                  aria-label="Lọc trạng thái duyệt công"
+                  value={approvalFilter}
+                  onChange={(event) => setApprovalFilter(event.target.value as "" | AttendanceApprovalStatus)}
+                  className="h-9 rounded-xl border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 outline-none focus:border-amber-400 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                >
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="PENDING">Chờ duyệt</option>
+                  <option value="APPROVED">Đã duyệt</option>
+                  <option value="REJECTED">Từ chối</option>
+                </select>
               </div>
             </div>
+
+            {attendanceSummary && (
+              <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-xl bg-gray-50 p-2.5 dark:bg-white/[0.03]">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400">Ngày làm</p>
+                  <p className="mt-0.5 text-sm font-bold text-gray-900 dark:text-white">
+                    {attendanceSummary.totalDays ?? attendanceSummary.workDays ?? attendanceSummary.workingDays ?? 0} ngày
+                  </p>
+                </div>
+                <div className="rounded-xl bg-sky-50/70 p-2.5 dark:bg-sky-500/10">
+                  <p className="text-[11px] text-sky-700 dark:text-sky-300">Tổng giờ làm</p>
+                  <p className="mt-0.5 text-sm font-bold text-sky-800 dark:text-sky-200">
+                    {(attendanceSummary.totalHours ?? attendanceSummary.hoursWorked) != null
+                      ? `${Number(attendanceSummary.totalHours ?? attendanceSummary.hoursWorked).toFixed(1)} giờ`
+                      : formatMinutesAsHours(attendanceSummary.totalMinutes)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-emerald-50/70 p-2.5 dark:bg-emerald-500/10">
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300">Tăng ca (&gt;8h)</p>
+                  <p className="mt-0.5 text-sm font-bold text-emerald-800 dark:text-emerald-200">
+                    {attendanceSummary.overtimeHours != null
+                      ? `${Number(attendanceSummary.overtimeHours).toFixed(1)} giờ`
+                      : formatMinutesAsHours(attendanceSummary.overtimeMinutes)}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-amber-50/80 p-2.5 dark:bg-amber-500/10">
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">Đi muộn (&gt;08:30)</p>
+                  <p className="mt-0.5 text-sm font-bold text-amber-800 dark:text-amber-200">
+                    {attendanceSummary.lateCount ?? attendanceSummary.lateDays ?? 0} lần
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {attendanceNotice && (
+              <div className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                ✓ {attendanceNotice}
+              </div>
+            )}
+            {attendanceError && (
+              <div role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700 dark:border-red-800/60 dark:bg-red-950/40 dark:text-red-300">
+                {attendanceError}
+              </div>
+            )}
+
+            {editingAttendance && (
+              <div className="mb-4 space-y-3 rounded-2xl border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-500/20 dark:bg-amber-500/5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                    Chỉnh sửa &amp; Duyệt công ({formatDayMonth(editingAttendance.workDate)})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setEditingAttendance(null)}
+                    className="text-xs font-semibold text-gray-500 hover:text-gray-800 dark:text-gray-400"
+                  >
+                    Đóng
+                  </button>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Check-in
+                    <input
+                      type="datetime-local"
+                      value={editCheckIn}
+                      onChange={(event) => setEditCheckIn(event.target.value)}
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Check-out
+                    <input
+                      type="datetime-local"
+                      value={editCheckOut}
+                      onChange={(event) => setEditCheckOut(event.target.value)}
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Tổng phút làm (tuỳ chọn)
+                    <input
+                      type="number"
+                      min="0"
+                      value={editTotalMinutes}
+                      onChange={(event) => setEditTotalMinutes(event.target.value)}
+                      placeholder="Tự động theo giờ vào/ra"
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Phút tăng ca (tuỳ chọn)
+                    <input
+                      type="number"
+                      min="0"
+                      value={editOvertimeMinutes}
+                      onChange={(event) => setEditOvertimeMinutes(event.target.value)}
+                      placeholder="Tự động > 8 giờ"
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Trạng thái duyệt
+                    <select
+                      value={editApprovalStatus}
+                      onChange={(event) => setEditApprovalStatus(event.target.value as AttendanceApprovalStatus)}
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    >
+                      <option value="PENDING">Chờ duyệt</option>
+                      <option value="APPROVED">Đã duyệt</option>
+                      <option value="REJECTED">Từ chối</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                    Lý do / Ghi chú
+                    <input
+                      type="text"
+                      value={editReason}
+                      onChange={(event) => setEditReason(event.target.value)}
+                      placeholder="VD: Quên bấm ra ca, điều chỉnh giờ..."
+                      className="mt-1 block h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-gray-700 dark:bg-gray-900"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSavingAttendance}
+                    onClick={() => void handleSaveAttendance(false)}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
+                  >
+                    {isSavingAttendance ? "Đang lưu..." : "Lưu chỉnh sửa"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingAttendance}
+                    onClick={() => void handleSaveAttendance(true)}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {isSavingAttendance ? "Đang duyệt..." : "✓ Lưu & Duyệt công"}
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="min-w-full text-left">
@@ -532,26 +1037,78 @@ export default function EmployeeManagement() {
                   <tr className="text-[11px] uppercase tracking-wider text-gray-500 dark:text-gray-400">
                     <th className="px-3 py-3">Check-in</th>
                     <th className="px-3 py-3">Check-out</th>
+                    <th className="px-3 py-3">Giờ công</th>
                     <th className="px-3 py-3">Trạng thái</th>
+                    <th className="px-3 py-3 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {selectedAttendance.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">Chưa có dữ liệu chấm công.</td>
+                      <td colSpan={5} className="px-3 py-8 text-center text-sm text-gray-500 dark:text-gray-400">Chưa có dữ liệu chấm công.</td>
                     </tr>
                   ) : (
-                    selectedAttendance.slice(0, 10).map((record) => (
-                      <tr key={record.id || `${record.employeeId}-${record.workDate}`} className="border-t border-gray-100 dark:border-gray-800">
-                        <td className="px-3 py-3 text-sm text-gray-700 dark:text-gray-200">{formatTimeWithDate(record.checkIn)}</td>
-                        <td className="px-3 py-3 text-sm text-gray-700 dark:text-gray-200">{formatTimeWithDate(record.checkOut)}</td>
-                        <td className="px-3 py-3">
-                          <span className="inline-flex rounded-full bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20">
-                            {attendanceStatusLabels[record.status] ?? record.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))
+                    selectedAttendance.slice(0, 15).map((record, index) => {
+                      const approval = record.approvalStatus || "PENDING";
+                      const workedLabel =
+                        record.totalMinutes != null
+                          ? formatWorkedTime(record.totalMinutes)
+                          : record.hoursWorked != null
+                            ? `${Number(record.hoursWorked).toFixed(1)} giờ`
+                            : "—";
+                      return (
+                        <tr key={`${record.id || `${record.employeeId}-${record.workDate}`}-${index}`} className="border-t border-gray-100 dark:border-gray-800">
+                          <td className="px-3 py-3 text-sm text-gray-700 dark:text-gray-200">{formatTimeWithDate(record.checkIn)}</td>
+                          <td className="px-3 py-3 text-sm text-gray-700 dark:text-gray-200">{formatTimeWithDate(record.checkOut)}</td>
+                          <td className="px-3 py-3 text-xs text-gray-700 dark:text-gray-200">
+                            <span className="font-semibold">{workedLabel}</span>
+                            {typeof record.overtimeMinutes === "number" && record.overtimeMinutes > 0 && (
+                              <span className="mt-0.5 block text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                +{record.overtimeMinutes}p tăng ca
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/20">
+                                {record.isLate ? "Đi muộn" : (attendanceStatusLabels[record.status] ?? record.status)}
+                              </span>
+                              <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${approvalStatusClasses[approval]}`}>
+                                {approvalStatusLabels[approval]}
+                              </span>
+                              {(record.reason || record.note) && (
+                                <span className="max-w-[140px] truncate text-[10px] text-gray-500 dark:text-gray-400" title={record.reason || record.note || undefined}>
+                                  {record.reason || record.note}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            {record.id && (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditAttendanceModal(record)}
+                                  className="rounded-lg border border-gray-200 px-2 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-200 dark:hover:bg-white/5"
+                                >
+                                  Sửa
+                                </button>
+                                {approval !== "APPROVED" && (
+                                  <button
+                                    type="button"
+                                    disabled={approvingAttendanceId === record.id}
+                                    onClick={() => void handleQuickApproveAttendance(record)}
+                                    className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                  >
+                                    {approvingAttendanceId === record.id ? "..." : "Duyệt"}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -559,27 +1116,79 @@ export default function EmployeeManagement() {
           </div>
 
           <div className="overflow-hidden rounded-3xl border border-orange-200/80 bg-gradient-to-br from-[#fffaf3] via-[#fff7ef] to-[#f4f7ff] p-5 shadow-[0_20px_45px_rgba(251,146,60,0.18)] dark:border-orange-500/20 dark:from-[#1f120a] dark:via-[#17120d] dark:to-[#0f172a]">
-            <div className="mb-4 flex items-center justify-between gap-3">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Bảng lương</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setPayrollError(null);
-                  setIsPayrollFormOpen((isOpen) => !isOpen);
-                }}
-                className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-700"
-              >
-                {isPayrollFormOpen ? "Đóng" : "Tạo lương"}
-              </button>
+              <div className="flex items-center gap-2">
+                <input
+                  type="month"
+                  aria-label="Chọn tháng xem bảng lương"
+                  value={payrollMonth}
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setPayrollMonth(event.target.value);
+                    }
+                  }}
+                  className="h-9 rounded-xl border border-orange-200 bg-white/90 px-2.5 text-xs font-semibold text-slate-700 outline-none focus:border-orange-400 dark:border-orange-500/30 dark:bg-gray-900 dark:text-gray-200"
+                />
+                {isPayrollFormOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayrollError(null);
+                      setIsPayrollFormOpen(false);
+                    }}
+                    className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-700"
+                  >
+                    Đóng
+                  </button>
+                ) : isTargetMonthLocked ? (
+                  <span
+                    title="Bảng lương đã được nhân viên xác nhận hoặc đã thanh toán nên không thể sửa"
+                    className="inline-flex items-center gap-1 rounded-xl border border-gray-200 bg-gray-100 px-3 py-2 text-xs font-semibold text-gray-500 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400"
+                  >
+                    🔒 Đã khóa chỉnh sửa
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openPayrollForm(targetMonthPayroll)}
+                    className="rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-700"
+                  >
+                    {targetMonthPayroll ? "Chỉnh sửa lương" : "Tạo lương"}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {payrollNotice && (
+              <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm font-medium text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                ✓ {payrollNotice}
+              </div>
+            )}
 
             {isPayrollFormOpen && (
               <form onSubmit={handleCreatePayroll} className="mb-5 space-y-4 rounded-2xl border border-orange-200 bg-white/80 p-4 dark:border-orange-500/20 dark:bg-gray-900/50">
                 <p className="text-sm text-slate-600 dark:text-gray-300">
-                  Tạo bảng lương cho <strong>{selectedEmployee.fullName}</strong>.
+                  {targetMonthPayroll && !isTargetMonthLocked ? "Chỉnh sửa bảng lương" : "Tạo bảng lương"} cho{" "}
+                  <strong>{selectedEmployee.fullName}</strong>.
                 </p>
+                {isTargetMonthLocked && (
+                  <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-300">
+                    🔒 Bảng lương tháng này đã được nhân viên xác nhận hoặc thanh toán, không thể chỉnh sửa.
+                  </p>
+                )}
+                <div className="flex items-center justify-between rounded-xl border border-violet-200/80 bg-violet-50/70 px-3.5 py-2.5 text-sm dark:border-violet-500/20 dark:bg-violet-500/10">
+                  <span className="font-medium text-violet-800 dark:text-violet-300">
+                    Lương theo giờ (lấy từ lương cơ bản)
+                  </span>
+                  <span className="font-bold text-violet-900 dark:text-violet-200">
+                    {selectedEmployee.baseSalary != null
+                      ? `${formatCurrency(selectedEmployee.baseSalary)}/giờ`
+                      : "Chưa thiết lập"}
+                  </span>
+                </div>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="text-sm font-medium text-slate-700 dark:text-gray-300">
+                  <label className="text-sm font-medium text-slate-700 dark:text-gray-300 sm:col-span-2">
                     Tháng
                     <input
                       required
@@ -590,8 +1199,6 @@ export default function EmployeeManagement() {
                     />
                   </label>
                   {([
-                    ["hourlyRate", "Lương theo giờ", hourlyRate, setHourlyRate],
-                    // ["baseSalary", "Lương cơ bản", baseSalary, setBaseSalary],
                     ["bonus", "Tiền thưởng", bonus, setBonus],
                     ["deduction", "Tiền khấu trừ", deduction, setDeduction],
                   ] as const).map(([field, label, value, setValue]) => (
@@ -601,10 +1208,11 @@ export default function EmployeeManagement() {
                         type="number"
                         min="0"
                         step="any"
+                        disabled={isTargetMonthLocked}
                         value={value}
                         onChange={(event) => setValue(event.target.value)}
                         placeholder="0"
-                        className="mt-1 block h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900"
+                        className="mt-1 block h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm disabled:cursor-not-allowed disabled:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:disabled:bg-gray-800"
                       />
                     </label>
                   ))}
@@ -613,10 +1221,14 @@ export default function EmployeeManagement() {
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    disabled={isCreatingPayroll}
+                    disabled={isCreatingPayroll || isTargetMonthLocked}
                     className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    {isCreatingPayroll ? "Đang tạo..." : "Xác nhận tạo lương"}
+                    {isCreatingPayroll
+                      ? "Đang lưu..."
+                      : targetMonthPayroll && !isTargetMonthLocked
+                        ? "Lưu chỉnh sửa"
+                        : "Xác nhận tạo lương"}
                   </button>
                 </div>
               </form>
@@ -626,10 +1238,18 @@ export default function EmployeeManagement() {
               <div className="px-3 py-8 text-center text-sm text-slate-500 dark:text-gray-400">Chưa có dữ liệu lương.</div>
             ) : (() => {
               const latestPayroll = [...selectedPayroll].sort((a, b) => b.month.localeCompare(a.month))[0];
-              const statusLabel = latestPayroll.status === "PAID" ? "Đã thanh toán" : "Chờ xác nhận";
-              const statusClassName = latestPayroll.status === "PAID"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
-                : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300";
+              const statusLabel =
+                latestPayroll.status === "PAID"
+                  ? "Đã thanh toán"
+                  : latestPayroll.status === "CONFIRMED"
+                    ? "Nhân viên đã xác nhận"
+                    : "Chờ xác nhận";
+              const statusClassName =
+                latestPayroll.status === "PAID"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  : latestPayroll.status === "CONFIRMED"
+                    ? "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
+                    : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300";
 
               return (
                 <div>
@@ -638,17 +1258,25 @@ export default function EmployeeManagement() {
                       <p className="text-xs font-semibold uppercase tracking-[0.2em] text-orange-500 dark:text-orange-300">Nhân viên</p>
                       <h3 className="mt-2 text-[1.9rem] font-black leading-tight text-slate-900 dark:text-white">{selectedEmployee.fullName}</h3>
                     </div>
-                      <span
-                        className="inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-sm font-bold text-sky-700 shadow-sm dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
-                      >
-                        {formatPayrollMonth(latestPayroll.month)}
-                      </span>
+                    <span
+                      className="inline-flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-sm font-bold text-sky-700 shadow-sm dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                    >
+                      {formatPayrollMonth(latestPayroll.month)}
+                    </span>
                   </div>
 
                   <div className="space-y-2">
                     {[
                       { label: "Thời gian làm", value: formatWorkedTime(latestPayroll.totalMinutes), tone: "bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300" },
-                      { label: "Lương theo giờ", value: formatCurrency(latestPayroll.hourlyRate), tone: "bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300" },
+                      {
+                        label: "Lương theo giờ",
+                        value: `${formatCurrency(
+                          latestPayroll.hourlyRate > 0
+                            ? latestPayroll.hourlyRate
+                            : (selectedEmployee.baseSalary ?? latestPayroll.baseSalary ?? 0)
+                        )}/giờ`,
+                        tone: "bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300",
+                      },
                       { label: "Tiền thưởng", value: formatCurrency(latestPayroll.bonus), tone: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" },
                       { label: "Khấu trừ", value: formatCurrency(latestPayroll.deduction), tone: "bg-slate-100 text-slate-700 dark:bg-slate-700/40 dark:text-slate-200" },
                     ].map((item) => (
@@ -670,11 +1298,11 @@ export default function EmployeeManagement() {
                         <div className="
                           flex h-11 w-11 items-center justify-center
                           rounded-xl bg-emerald-100
-                          text-emerald-600
+                          text-lg text-emerald-600
                           dark:bg-emerald-500/20
                           dark:text-emerald-400
                         ">
-                          {/* <Wallet size={22} /> */}
+                          💰
                         </div>
 
                         <div>
@@ -689,18 +1317,32 @@ export default function EmployeeManagement() {
 
                       <div className="text-right">
                         <p className="text-xl font-extrabold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-400">
-                          {formatCurrency(latestPayroll.netSalary)}
+                          {formatCurrency(Math.round(Number(latestPayroll.netSalary) || 0))}
                         </p>
                       </div>
                     </div>
                   </div>
-                  <div className="mt-5 flex items-center justify-between gap-3">
-                    <button
-                      type="button"
+                  {!isPayrollFormOpen && payrollError && (
+                    <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">{payrollError}</p>
+                  )}
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                    <span
                       className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold shadow-sm ${statusClassName}`}
                     >
                       {statusLabel}
-                    </button>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {latestPayroll.status !== "PAID" && (
+                        <button
+                          type="button"
+                          disabled={isPayingPayroll}
+                          onClick={() => void handlePayPayroll(latestPayroll)}
+                          className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {isPayingPayroll ? "Đang xử lý..." : "✓ Đánh dấu đã thanh toán"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

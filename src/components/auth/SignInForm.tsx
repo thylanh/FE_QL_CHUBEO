@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { subscribeColdStartStatus } from "@/lib/apiConfig";
 
 export default function SignInForm() {
   const { login, user, isLoading: isAuthLoading } = useAuth();
@@ -26,6 +27,9 @@ export default function SignInForm() {
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isWakingServer, setIsWakingServer] = useState(false);
+
+  useEffect(() => subscribeColdStartStatus(setIsWakingServer), []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -45,7 +49,7 @@ export default function SignInForm() {
       const result = await login(username.trim(), password, rememberMe);
       console.log("Login result:", result);
       if (!result.success) {
-        setErrorMessage("Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin.");
+        setErrorMessage(result.error || "Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin.");
       }
     } catch {
       setErrorMessage("Đã xảy ra lỗi kết nối. Vui lòng thử lại.");
@@ -73,6 +77,14 @@ export default function SignInForm() {
             Nhập tên đăng nhập và mật khẩu của bạn để truy cập dashboard quản lý.
           </p>
         </div>
+        {isWakingServer && (
+          <div className="mb-5 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-sm dark:bg-amber-950/30 dark:border-amber-800/50 dark:text-amber-300 flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-amber-500 animate-ping" />
+            <span>
+              Máy chủ đang khởi động lại sau thời gian nghỉ (lần đầu mở web có thể mất 30–60 giây). Vui lòng đợi trong giây lát...
+            </span>
+          </div>
+        )}
         {errorMessage && (
           <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm dark:bg-red-950/30 dark:border-red-800/50 dark:text-red-400 flex items-center gap-2">
             <svg className="w-5 h-5 shrink-0" fill="currentColor" viewBox="0 0 20 20">

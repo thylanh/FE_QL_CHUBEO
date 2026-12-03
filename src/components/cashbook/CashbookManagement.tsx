@@ -47,7 +47,7 @@ const fieldClassName =
 export default function CashbookManagement() {
   const { user } = useAuth();
   const { currentBranchId } = useBranch();
-  const canManageCashbook = user?.role === "ADMIN" || user?.role === "MANAGER";
+  const canManageCashbook = user?.role === "ADMIN" || user?.role === "MANAGER" || user?.role === "STAFF";
   const now = new Date();
   const [from, setFrom] = useState(
     toDateInputValue(new Date(now.getFullYear(), now.getMonth(), 1))

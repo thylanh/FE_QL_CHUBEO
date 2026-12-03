@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
-import { authStorage, apiClient, warmupApiServer } from "@/lib/apiConfig";
+import { authStorage, apiClient, warmupApiServer, startServerKeepAlive } from "@/lib/apiConfig";
 import { Branch, User } from "@/type/interface";
 import { useRouter } from "next/navigation";
 
@@ -18,7 +18,7 @@ interface AuthContextType {
   ) => Promise<{ success: boolean; error?: string; user?: User }>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
-  setSessionBranch: (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters">) => void;
+  setSessionBranch: (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters" | "tableCount">) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -35,7 +35,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const meRes = await apiClient.auth.me();
       if (meRes.success && meRes.data && "user" in meRes.data && meRes.data.user) {
-        setUser(meRes.data.user);
+        const nextUser = meRes.data.user;
+        setUser((prev) => {
+          if (
+            prev &&
+            prev.id === nextUser.id &&
+            prev.name === nextUser.name &&
+            prev.email === nextUser.email &&
+            prev.role === nextUser.role &&
+            prev.status === nextUser.status &&
+            prev.branchId === nextUser.branchId &&
+            prev.branchName === nextUser.branchName &&
+            prev.branch?.id === nextUser.branch?.id &&
+            prev.branch?.name === nextUser.branch?.name &&
+            prev.branch?.tableCount === nextUser.branch?.tableCount
+          ) {
+            return prev;
+          }
+          return nextUser;
+        });
       } else if (meRes.status === 401) {
         authStorage.clear();
         setUser(null);
@@ -62,7 +80,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setIsLoading(false);
     }
-    // Đồng bộ ngầm với GET /api/auth/me để lấy branchId, tenantId, branch mới nhất từ session
+    // Đồng bộ ngầm với GET /api/auth/me để lấy branchId, branch mới nhất từ session
     if (authStorage.getToken()) {
       void refreshSession();
     }
@@ -70,11 +88,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     warmupApiServer();
+    startServerKeepAlive();
     void initializeAuth();
   }, [initializeAuth]);
 
   const setSessionBranch = useCallback(
-    (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters">) => {
+    (branch: Pick<Branch, "id" | "code" | "name" | "status" | "isHeadquarters" | "tableCount">) => {
       setUser((prev) => {
         if (!prev) return prev;
         const updated: User = {
