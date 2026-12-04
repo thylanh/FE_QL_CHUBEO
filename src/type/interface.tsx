@@ -98,6 +98,74 @@ export interface ReportDashboardResponse {
     monthlySales: ReportMonthlySalesResponse;
 }
 
+export type SystemReportTargetKey =
+    | "REVENUE"
+    | "COGS"
+    | "GROSS_PROFIT"
+    | "PAYROLL"
+    | "CASHBOOK_EXPENSE"
+    | "NET_PROFIT";
+
+export type ReportIndicatorKind = "EXPENSE" | "INCOME";
+
+export type SystemReportTargets = Partial<Record<SystemReportTargetKey, number>>;
+
+export interface ReportIndicator {
+    id: string;
+    key?: string;
+    code?: string;
+    name: string;
+    kind: ReportIndicatorKind | string;
+    month: string;
+    actual: number;
+    target: number;
+    completionPercent?: number | null;
+    difference?: number | null;
+    isSystem?: boolean;
+    branchId?: string;
+    createdAt?: string;
+    updatedAt?: string;
+}
+
+export interface CreateReportIndicatorInput {
+    name: string;
+    kind: ReportIndicatorKind;
+    month: string;
+    actual: number;
+    target: number;
+    branchId?: string;
+}
+
+export type UpdateReportIndicatorInput = Partial<CreateReportIndicatorInput>;
+
+export interface ReportIndicatorsResponse {
+    indicators: ReportIndicator[];
+    targets: SystemReportTargets;
+}
+
+export interface FinancialSummaryRow {
+    id?: string;
+    key: string;
+    name: string;
+    kind?: ReportIndicatorKind | string;
+    isSystem: boolean;
+    isCustom: boolean;
+    actual: number;
+    target: number | null;
+    completionPercent: number | null;
+    difference: number | null;
+}
+
+export interface FinancialSummaryResponse {
+    month?: string;
+    from?: string;
+    to?: string;
+    rows: FinancialSummaryRow[];
+    targets: SystemReportTargets;
+    customIndicators: ReportIndicator[];
+    expenseBreakdown: { label: string; value: number; color: string }[];
+}
+
 export interface User {
     id: string;
     name: string;

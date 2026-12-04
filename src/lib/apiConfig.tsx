@@ -1,4 +1,4 @@
-import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -140,6 +140,38 @@ export const API_ENDPOINTS = {
             if (activeBranch) params.append("branchId", activeBranch);
             const query = params.toString();
             return `/api/reports/dashboard${query ? `?${query}` : ""}`;
+        },
+        FINANCIAL_SUMMARY: (filters: {
+            month?: string;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) => {
+            const params = new URLSearchParams();
+            if (filters.month) params.append("month", filters.month);
+            if (filters.from) params.append("from", filters.from);
+            if (filters.to) params.append("to", filters.to);
+            const activeBranch = getActiveBranchId(filters.branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/financial-summary${query ? `?${query}` : ""}`;
+        },
+        INDICATORS: (month?: string, branchId?: string) => {
+            const params = new URLSearchParams();
+            if (month) params.append("month", month);
+            const activeBranch = getActiveBranchId(branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/indicators${query ? `?${query}` : ""}`;
+        },
+        INDICATOR_BY_ID: (id: string) => `/api/reports/indicators/${id}`,
+        TARGETS: (month?: string, branchId?: string) => {
+            const params = new URLSearchParams();
+            if (month) params.append("month", month);
+            const activeBranch = getActiveBranchId(branchId);
+            if (activeBranch) params.append("branchId", activeBranch);
+            const query = params.toString();
+            return `/api/reports/targets${query ? `?${query}` : ""}`;
         },
     },
     CASHBOOK: {
@@ -960,6 +992,313 @@ export function normalizeReportDashboardPayload(
         topDishes: topParsed.items,
         monthlySales: normalizeMonthlySalesPayload(rawMonthly, fallbackYear),
     };
+}
+
+const SYSTEM_TARGET_KEYS: SystemReportTargetKey[] = [
+    "REVENUE",
+    "COGS",
+    "GROSS_PROFIT",
+    "PAYROLL",
+    "CASHBOOK_EXPENSE",
+    "NET_PROFIT",
+];
+
+const SYSTEM_ROW_KEY_ALIASES: Record<string, string> = {
+    revenue: "REVENUE",
+    doanhthu: "REVENUE",
+    cogs: "COGS",
+    cost: "COGS",
+    giavon: "COGS",
+    grossprofit: "GROSS_PROFIT",
+    gross_profit: "GROSS_PROFIT",
+    laigop: "GROSS_PROFIT",
+    payroll: "PAYROLL",
+    luongnhanvien: "PAYROLL",
+    cashbookexpense: "CASHBOOK_EXPENSE",
+    cashbook_expense: "CASHBOOK_EXPENSE",
+    cashbook: "CASHBOOK_EXPENSE",
+    misc: "CASHBOOK_EXPENSE",
+    netprofit: "NET_PROFIT",
+    net_profit: "NET_PROFIT",
+    profit: "NET_PROFIT",
+    loinhuan: "NET_PROFIT",
+    inventory: "INVENTORY",
+    tonkho: "INVENTORY",
+};
+
+const DEFAULT_SYSTEM_LABELS: Record<string, string> = {
+    REVENUE: "Doanh thu",
+    COGS: "Giá vốn",
+    GROSS_PROFIT: "Lãi gộp",
+    PAYROLL: "Lương nhân viên",
+    CASHBOOK_EXPENSE: "Tổng chi phí sổ thu chi",
+    NET_PROFIT: "Lợi nhuận",
+    INVENTORY: "Tồn kho",
+};
+
+const EXPENSE_CHART_COLORS = [
+    "#3b82f6",
+    "#ef4444",
+    "#f59e0b",
+    "#22a35a",
+    "#8b5cf6",
+    "#ec4899",
+    "#06b6d4",
+    "#84cc16",
+];
+
+function canonicalizeSummaryKey(rawKey?: unknown, rawName?: unknown): string {
+    const keyCandidate = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (keyCandidate) {
+        const upper = keyCandidate.toUpperCase();
+        if (upper in DEFAULT_SYSTEM_LABELS) return upper;
+        const compact = keyCandidate.toLowerCase().replace(/[^a-z0-9_]/g, "");
+        if (compact in SYSTEM_ROW_KEY_ALIASES) return SYSTEM_ROW_KEY_ALIASES[compact];
+        return upper;
+    }
+    const nameCandidate = typeof rawName === "string" ? rawName.trim().toLowerCase() : "";
+    if (nameCandidate.includes("doanh thu")) return "REVENUE";
+    if (nameCandidate.includes("giá vốn")) return "COGS";
+    if (nameCandidate.includes("lãi gộp")) return "GROSS_PROFIT";
+    if (nameCandidate.includes("lương")) return "PAYROLL";
+    if (nameCandidate.includes("thu chi")) return "CASHBOOK_EXPENSE";
+    if (nameCandidate.includes("lợi nhuận")) return "NET_PROFIT";
+    if (nameCandidate.includes("tồn kho")) return "INVENTORY";
+    return nameCandidate || "CUSTOM";
+}
+
+function extractTargetsFromObject(rawTargets: unknown): SystemReportTargets {
+    const result: SystemReportTargets = {};
+    if (!rawTargets || typeof rawTargets !== "object") return result;
+
+    if (Array.isArray(rawTargets)) {
+        for (const item of rawTargets) {
+            if (!item || typeof item !== "object") continue;
+            const rec = item as Record<string, unknown>;
+            const key = canonicalizeSummaryKey(rec.key ?? rec.code ?? rec.indicatorKey, rec.name);
+            const val = Number(rec.target ?? rec.amount ?? rec.value);
+            if (SYSTEM_TARGET_KEYS.includes(key as SystemReportTargetKey) && Number.isFinite(val) && val >= 0) {
+                result[key as SystemReportTargetKey] = val;
+            }
+        }
+        return result;
+    }
+
+    const obj = rawTargets as Record<string, unknown>;
+    for (const [k, v] of Object.entries(obj)) {
+        const canonical = canonicalizeSummaryKey(k);
+        const val = Number(v);
+        if (SYSTEM_TARGET_KEYS.includes(canonical as SystemReportTargetKey) && Number.isFinite(val) && val >= 0) {
+            result[canonical as SystemReportTargetKey] = val;
+        }
+    }
+    return result;
+}
+
+export function normalizeIndicatorsPayload(rawInput: unknown, fallbackMonth: string = ""): ReportIndicatorsResponse {
+    if (Array.isArray(rawInput)) {
+        return {
+            indicators: (rawInput as ReportIndicator[]).map((item) => ({
+                ...item,
+                month: item.month || fallbackMonth,
+                actual: Number(item.actual) || 0,
+                target: Number(item.target) || 0,
+            })),
+            targets: {},
+        };
+    }
+    if (!rawInput || typeof rawInput !== "object") {
+        return { indicators: [], targets: {} };
+    }
+    const obj = rawInput as Record<string, unknown>;
+    const rawList =
+        (Array.isArray(obj.indicators) && obj.indicators) ||
+        (Array.isArray(obj.customIndicators) && obj.customIndicators) ||
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        [];
+    const indicators = (rawList as ReportIndicator[]).map((item) => ({
+        ...item,
+        month: item.month || fallbackMonth,
+        actual: Number(item.actual) || 0,
+        target: Number(item.target) || 0,
+    }));
+    const targets = extractTargetsFromObject(obj.targets ?? obj.systemTargets ?? obj.system);
+    return { indicators, targets };
+}
+
+function parseFinancialRow(rawRow: Record<string, unknown>, idx: number): FinancialSummaryRow {
+    const key = canonicalizeSummaryKey(rawRow.key ?? rawRow.code ?? rawRow.type, rawRow.name ?? rawRow.label);
+    const isBuiltIn = key in DEFAULT_SYSTEM_LABELS && !rawRow.isCustom && rawRow.isSystem !== false;
+    const isCustom = Boolean(rawRow.isCustom) || (!isBuiltIn && (Boolean(rawRow.id) || rawRow.isSystem === false));
+    const actual = Number(rawRow.actual ?? rawRow.value ?? rawRow.amount ?? 0) || 0;
+    const rawTarget = rawRow.target;
+    const target =
+        rawTarget !== undefined && rawTarget !== null && Number.isFinite(Number(rawTarget))
+            ? Number(rawTarget)
+            : null;
+    const rawPct = rawRow.completionPercent ?? rawRow.completionRate ?? rawRow.progress ?? rawRow.percent;
+    const completionPercent =
+        rawPct !== undefined && rawPct !== null && Number.isFinite(Number(rawPct))
+            ? Number(rawPct)
+            : target && target > 0
+                ? (actual / target) * 100
+                : null;
+    const rawDiff = rawRow.difference ?? rawRow.diff;
+    const difference =
+        rawDiff !== undefined && rawDiff !== null && Number.isFinite(Number(rawDiff))
+            ? Number(rawDiff)
+            : target !== null
+                ? actual - target
+                : null;
+
+    return {
+        id: typeof rawRow.id === "string" ? rawRow.id : undefined,
+        key: isCustom && typeof rawRow.id === "string" ? rawRow.id : `${key || `ROW_${idx}`}`,
+        name: String(rawRow.name ?? rawRow.label ?? DEFAULT_SYSTEM_LABELS[key] ?? `Chỉ tiêu ${idx + 1}`),
+        kind: typeof rawRow.kind === "string" ? rawRow.kind : undefined,
+        isSystem: !isCustom,
+        isCustom,
+        actual,
+        target,
+        completionPercent,
+        difference,
+    };
+}
+
+export function normalizeFinancialSummaryPayload(rawInput: unknown, fallbackMonth?: string): FinancialSummaryResponse {
+    const empty: FinancialSummaryResponse = {
+        month: fallbackMonth,
+        rows: [],
+        targets: {},
+        customIndicators: [],
+        expenseBreakdown: [],
+    };
+    if (!rawInput) return empty;
+
+    if (Array.isArray(rawInput)) {
+        const rows = rawInput
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+            .map((item, idx) => parseFinancialRow(item, idx));
+        const targets: SystemReportTargets = {};
+        for (const r of rows) {
+            if (r.isSystem && r.target !== null && SYSTEM_TARGET_KEYS.includes(r.key as SystemReportTargetKey)) {
+                targets[r.key as SystemReportTargetKey] = r.target;
+            }
+        }
+        return {
+            month: fallbackMonth,
+            rows,
+            targets,
+            customIndicators: [],
+            expenseBreakdown: buildExpenseBreakdownFromRows(rows),
+        };
+    }
+
+    if (typeof rawInput !== "object") return empty;
+    const obj = rawInput as Record<string, unknown>;
+    const rawRowArray =
+        (Array.isArray(obj.rows) && obj.rows) ||
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.indicators) && obj.indicators) ||
+        (Array.isArray(obj.summary) && obj.summary) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        null;
+
+    let rows: FinancialSummaryRow[] = [];
+    if (rawRowArray) {
+        rows = rawRowArray
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+            .map((item, idx) => parseFinancialRow(item, idx));
+    } else {
+        const systemKeyOrder: Array<[string, string[]]> = [
+            ["REVENUE", ["revenue", "REVENUE"]],
+            ["COGS", ["cogs", "COGS", "cost"]],
+            ["GROSS_PROFIT", ["grossProfit", "GROSS_PROFIT"]],
+            ["PAYROLL", ["payroll", "PAYROLL"]],
+            ["CASHBOOK_EXPENSE", ["cashbookExpense", "CASHBOOK_EXPENSE", "cashbook"]],
+            ["NET_PROFIT", ["netProfit", "NET_PROFIT", "profit"]],
+            ["INVENTORY", ["inventory", "INVENTORY"]],
+        ];
+        for (const [sysKey, candidates] of systemKeyOrder) {
+            const matchKey = candidates.find((c) => obj[c] !== undefined);
+            if (!matchKey) continue;
+            const rawVal = obj[matchKey];
+            if (rawVal && typeof rawVal === "object") {
+                rows.push(parseFinancialRow({ key: sysKey, name: DEFAULT_SYSTEM_LABELS[sysKey], ...(rawVal as Record<string, unknown>) }, rows.length));
+            } else if (typeof rawVal === "number") {
+                rows.push(parseFinancialRow({ key: sysKey, name: DEFAULT_SYSTEM_LABELS[sysKey], actual: rawVal }, rows.length));
+            }
+        }
+    }
+
+    const parsedTargets = extractTargetsFromObject(obj.targets ?? obj.systemTargets);
+    for (const r of rows) {
+        if (r.isSystem && r.target !== null && SYSTEM_TARGET_KEYS.includes(r.key as SystemReportTargetKey)) {
+            if (parsedTargets[r.key as SystemReportTargetKey] === undefined) {
+                parsedTargets[r.key as SystemReportTargetKey] = r.target;
+            }
+        }
+    }
+
+    const customIndicators: ReportIndicator[] = Array.isArray(obj.customIndicators)
+        ? (obj.customIndicators as ReportIndicator[])
+        : rows
+            .filter((r) => r.isCustom)
+            .map((r) => ({
+                id: r.id || r.key,
+                key: r.key,
+                name: r.name,
+                kind: r.kind || "EXPENSE",
+                month: typeof obj.month === "string" ? obj.month : (fallbackMonth || ""),
+                actual: r.actual,
+                target: r.target ?? 0,
+                completionPercent: r.completionPercent,
+                difference: r.difference,
+            }));
+
+    const expenseBreakdown = Array.isArray(obj.expenseBreakdown)
+        ? (obj.expenseBreakdown as Array<Record<string, unknown>>).map((item, idx) => ({
+            label: String(item.label ?? item.name ?? `Chi phí ${idx + 1}`),
+            value: Number(item.value ?? item.amount ?? item.actual ?? 0) || 0,
+            color: typeof item.color === "string" ? item.color : EXPENSE_CHART_COLORS[idx % EXPENSE_CHART_COLORS.length],
+        }))
+        : buildExpenseBreakdownFromRows(rows);
+
+    return {
+        month: typeof obj.month === "string" ? obj.month : fallbackMonth,
+        from: typeof obj.from === "string" ? obj.from : undefined,
+        to: typeof obj.to === "string" ? obj.to : undefined,
+        rows,
+        targets: parsedTargets,
+        customIndicators,
+        expenseBreakdown,
+    };
+}
+
+function buildExpenseBreakdownFromRows(rows: FinancialSummaryRow[]): { label: string; value: number; color: string }[] {
+    const result: { label: string; value: number; color: string }[] = [];
+    const cogs = rows.find((r) => r.key === "COGS");
+    if (cogs) result.push({ label: cogs.name || "Giá vốn", value: Math.max(0, cogs.actual), color: EXPENSE_CHART_COLORS[0] });
+
+    const payroll = rows.find((r) => r.key === "PAYROLL");
+    if (payroll) result.push({ label: payroll.name || "Lương nhân viên", value: Math.max(0, payroll.actual), color: EXPENSE_CHART_COLORS[1] });
+
+    const cashbook = rows.find((r) => r.key === "CASHBOOK_EXPENSE");
+    if (cashbook) result.push({ label: cashbook.name || "Tổng chi phí sổ thu chi", value: Math.max(0, cashbook.actual), color: EXPENSE_CHART_COLORS[2] });
+
+    let colorIdx = 3;
+    for (const row of rows) {
+        if (row.isCustom && row.kind !== "INCOME" && row.actual > 0) {
+            result.push({
+                label: row.name,
+                value: row.actual,
+                color: EXPENSE_CHART_COLORS[colorIdx % EXPENSE_CHART_COLORS.length],
+            });
+            colorIdx += 1;
+        }
+    }
+    return result;
 }
 
 export const apiClient = {
@@ -1889,6 +2228,122 @@ export const apiClient = {
                 ...response,
                 data: normalizeReportDashboardPayload(response.data, targetYear, filters.period ?? "year"),
             };
+        },
+        async getFinancialSummary(filters: {
+            month?: string;
+            from?: string;
+            to?: string;
+            branchId?: string;
+        } = {}) {
+            const response = await fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.FINANCIAL_SUMMARY(filters));
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeFinancialSummaryPayload(response.data, filters.month),
+            };
+        },
+        async getIndicators(month?: string, branchId?: string) {
+            const response = await fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.INDICATORS(month, branchId));
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeIndicatorsPayload(response.data, month),
+            };
+        },
+        async createIndicator(data: CreateReportIndicatorInput) {
+            const payload = withBranchBody(data as CreateReportIndicatorInput & Record<string, unknown>);
+            const response = await fetchWithAuth<ReportIndicator | { indicator?: ReportIndicator }>(
+                API_ENDPOINTS.REPORTS.INDICATORS(),
+                {
+                    method: "POST",
+                    body: JSON.stringify(payload),
+                }
+            );
+            if (response.success) {
+                invalidateCacheByPrefix("/api/reports");
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const indicator = ("indicator" in response.data && response.data.indicator)
+                ? response.data.indicator
+                : (response.data as ReportIndicator);
+            return { ...response, data: indicator };
+        },
+        async updateIndicator(id: string, data: UpdateReportIndicatorInput) {
+            const response = await fetchWithAuth<ReportIndicator | { indicator?: ReportIndicator }>(
+                API_ENDPOINTS.REPORTS.INDICATOR_BY_ID(id),
+                {
+                    method: "PATCH",
+                    body: JSON.stringify(data),
+                }
+            );
+            if (response.success) {
+                invalidateCacheByPrefix("/api/reports");
+            }
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            const indicator = ("indicator" in response.data && response.data.indicator)
+                ? response.data.indicator
+                : (response.data as ReportIndicator);
+            return { ...response, data: indicator };
+        },
+        async deleteIndicator(id: string) {
+            const response = await fetchWithAuth<unknown>(API_ENDPOINTS.REPORTS.INDICATOR_BY_ID(id), {
+                method: "DELETE",
+            });
+            if (response.success) {
+                invalidateCacheByPrefix("/api/reports");
+            }
+            return response;
+        },
+        async saveTargets(targets: SystemReportTargets, month?: string, branchId?: string) {
+            const url = API_ENDPOINTS.REPORTS.TARGETS(month, branchId);
+            const cleaned: SystemReportTargets = {};
+            for (const key of SYSTEM_TARGET_KEYS) {
+                const v = targets[key];
+                if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+                    cleaned[key] = v;
+                }
+            }
+
+            let response = await fetchWithAuth<unknown>(url, {
+                method: "PUT",
+                body: JSON.stringify({
+                    ...(month ? { month } : {}),
+                    targets: cleaned,
+                }),
+            });
+
+            if (!response.success && response.status === 400) {
+                response = await fetchWithAuth<unknown>(url, {
+                    method: "PUT",
+                    body: JSON.stringify({
+                        ...(month ? { month } : {}),
+                        ...cleaned,
+                    }),
+                });
+            }
+
+            if (!response.success && (response.status === 404 || response.status === 405)) {
+                response = await fetchWithAuth<unknown>(url, {
+                    method: "PATCH",
+                    body: JSON.stringify({
+                        ...(month ? { month } : {}),
+                        targets: cleaned,
+                    }),
+                });
+            }
+
+            if (response.success) {
+                invalidateCacheByPrefix("/api/reports");
+            }
+            return response;
         },
     },
     branches: {
