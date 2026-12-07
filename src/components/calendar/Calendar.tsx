@@ -14,9 +14,22 @@ import type { CalendarEvent as ApiCalendarEvent } from "@/type/interface";
 import {
   EventInput,
   DateSelectArg,
+  DatesSetArg,
   EventClickArg,
   EventContentArg,
 } from "@fullcalendar/core";
+
+function formatLocalDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function getDefaultMonthRange() {
+  const now = new Date();
+  return {
+    from: formatLocalDate(new Date(now.getFullYear(), now.getMonth(), 1)),
+    to: formatLocalDate(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+  };
+}
 interface CalendarEvent extends EventInput {
   extendedProps: {
     calendar: string;
@@ -35,6 +48,7 @@ const Calendar: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLoadingEvents, setIsLoadingEvents] = useState(true);
   const calendarRef = useRef<FullCalendar>(null);
+  const visibleRangeRef = useRef<{ from: string; to: string }>(getDefaultMonthRange());
   const { isOpen, openModal, closeModal } = useModal();
 
   const calendarsEvents = {
@@ -50,9 +64,9 @@ const Calendar: React.FC = () => {
   }, []);
 
   const fetchEvents = useCallback(async (from?: string, to?: string) => {
-    const now = new Date();
-    const start = from || new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-    const end = to || new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+    const fallbackRange = visibleRangeRef.current;
+    const start = from || fallbackRange.from;
+    const end = to || fallbackRange.to;
     const query = new URLSearchParams({ from: start, to: end }).toString();
     const cached = apiClient.getCached<ApiCalendarEvent[]>(
       withBranchQuery(`${API_ENDPOINTS.CALENDAR.LIST}?${query}`, currentBranchId)
@@ -93,16 +107,30 @@ const Calendar: React.FC = () => {
   }, [currentBranchId, showToast]);
 
   React.useEffect(() => {
-    const now = new Date();
-    const from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-    const to = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+    const { from, to } = visibleRangeRef.current;
     void fetchEvents(from, to);
   }, [fetchEvents]);
+
+  const handleDatesSet = (dateInfo: DatesSetArg) => {
+    const from = formatLocalDate(dateInfo.start);
+    const inclusiveEnd = new Date(dateInfo.end.getTime() - 86400000);
+    const to = formatLocalDate(inclusiveEnd >= dateInfo.start ? inclusiveEnd : dateInfo.start);
+    if (visibleRangeRef.current.from === from && visibleRangeRef.current.to === to) {
+      return;
+    }
+    visibleRangeRef.current = { from, to };
+    void fetchEvents(from, to);
+  };
 
   const handleDateSelect = (selectInfo: DateSelectArg) => {
     resetModalFields();
     setEventStartDate(selectInfo.startStr);
-    setEventEndDate(selectInfo.endStr || selectInfo.startStr);
+    if (selectInfo.allDay && selectInfo.end) {
+      const inclusiveEnd = new Date(selectInfo.end.getTime() - 86400000);
+      setEventEndDate(inclusiveEnd >= selectInfo.start ? formatLocalDate(inclusiveEnd) : selectInfo.startStr);
+    } else {
+      setEventEndDate(selectInfo.endStr || selectInfo.startStr);
+    }
     openModal();
   };
 
@@ -110,8 +138,14 @@ const Calendar: React.FC = () => {
     const event = clickInfo.event;
     setSelectedEvent(event as unknown as CalendarEvent);
     setEventTitle(event.title);
-    setEventStartDate(event.start?.toISOString().split("T")[0] || "");
-    setEventEndDate(event.end?.toISOString().split("T")[0] || "");
+    const startDate = event.start ? formatLocalDate(event.start) : "";
+    let endDate = startDate;
+    if (event.end) {
+      const inclusiveEnd = event.allDay ? new Date(event.end.getTime() - 86400000) : event.end;
+      endDate = event.start && inclusiveEnd >= event.start ? formatLocalDate(inclusiveEnd) : startDate;
+    }
+    setEventStartDate(startDate);
+    setEventEndDate(endDate);
     setEventLevel(event.extendedProps.calendar || "Primary");
     openModal();
   };
@@ -147,9 +181,7 @@ const Calendar: React.FC = () => {
       showToast(`Đã ${actionText} lịch làm thành công.`);
       closeModal();
       resetModalFields();
-      const now = new Date();
-      const from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-      const to = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+      const { from, to } = visibleRangeRef.current;
       await fetchEvents(from, to);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Không thể lưu lịch làm.");
@@ -171,9 +203,7 @@ const Calendar: React.FC = () => {
       showToast(`Đã xóa lịch làm "${selectedEvent.title}".`);
       closeModal();
       resetModalFields();
-      const now = new Date();
-      const from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split("T")[0];
-      const to = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split("T")[0];
+      const { from, to } = visibleRangeRef.current;
       await fetchEvents(from, to);
     } catch (error) {
       showToast(error instanceof Error ? error.message : "Không thể xoá lịch làm.");
@@ -219,6 +249,7 @@ const Calendar: React.FC = () => {
             right: "dayGridMonth,timeGridWeek,timeGridDay",
           }}
           events={events}
+          datesSet={handleDatesSet}
           selectable={true}
           select={handleDateSelect}
           eventClick={handleEventClick}

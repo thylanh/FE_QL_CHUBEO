@@ -44,6 +44,8 @@ function OrderCreation() {
   const [orderNote, setOrderNote] = useState("");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [confirmOutOfStock, setConfirmOutOfStock] = useState(false);
 
   const effectiveOrderBranchId = !isAllBranches
     ? currentBranchId
@@ -172,6 +174,8 @@ function OrderCreation() {
   const total = subtotal + serviceFee;
 
   const addToCart = (item: MenuItem) => {
+    setFeedback(null);
+    setConfirmOutOfStock(false);
     setCart((current) => {
       const found = current.find((cartItem) => cartItem.id === item.id);
       return found
@@ -212,20 +216,58 @@ function OrderCreation() {
     );
   };
 
-  const changeQuantity = (id: string, amount: number) => setCart((current) => current.flatMap((item) => {
-    if (item.id !== id) return [item];
-    const quantity = item.quantity + amount;
-    return quantity > 0 ? [{ ...item, quantity }] : [];
-  }));
+  const changeQuantity = (id: string, amount: number) => {
+    setFeedback(null);
+    setConfirmOutOfStock(false);
+    setCart((current) => current.flatMap((item) => {
+      if (item.id !== id) return [item];
+      const quantity = item.quantity + amount;
+      return quantity > 0 ? [{ ...item, quantity }] : [];
+    }));
+  };
 
   const handleConfirmOrder = async () => {
     if (cart.length === 0) return;
+    setFeedback(null);
     if (orderType === "Tại quán" && !effectiveSelectedTable) {
-      alert("Chi nhánh hiện tại chưa có bàn phục vụ. Vui lòng cấu hình số bàn hoặc chọn Mang đi / Giao hàng.");
+      setFeedback({
+        type: "error",
+        message: "Chi nhánh hiện tại chưa có bàn phục vụ. Vui lòng cấu hình số bàn hoặc chọn Mang đi / Giao hàng.",
+      });
       return;
     }
     if (inventoryError) {
-      alert(`Không thể kiểm tra tồn kho nguyên liệu: ${inventoryError}`);
+      setFeedback({
+        type: "error",
+        message: `Không thể kiểm tra tồn kho nguyên liệu: ${inventoryError}`,
+      });
+      return;
+    }
+    const outOfStockNames = Array.from(
+      new Set(
+        cart.flatMap((item) =>
+          item.adjustedIngredients
+            .filter((ingredient) => {
+              const stockItem = inventoryItems.find(
+                (inventoryItem) => inventoryItem.id === ingredient.ingredient_id
+              );
+              return stockItem && stockItem.quantity <= 0;
+            })
+            .map((ingredient) => {
+              const stockItem = inventoryItems.find(
+                (inventoryItem) => inventoryItem.id === ingredient.ingredient_id
+              );
+              return stockItem?.name || ingredient.ingredient_id;
+            })
+        )
+      )
+    );
+    if (outOfStockNames.length > 0 && !confirmOutOfStock) {
+      setConfirmOutOfStock(true);
+      setFeedback({
+        type: "error",
+        message: `Nguyên liệu đã hết hàng (${outOfStockNames.join(", ")}). Kiểm tra lại hoặc bấm nút xác nhận thêm lần nữa nếu vẫn muốn tạo đơn.`,
+      });
       return;
     }
     setIsSubmitting(true);
@@ -256,14 +298,15 @@ function OrderCreation() {
       });
 
       if (res.success) {
-        alert("Đã tạo đơn hàng thành công!");
+        setFeedback({ type: "success", message: "Đã tạo đơn hàng thành công!" });
         setCart([]);
         setOrderNote("");
+        setConfirmOutOfStock(false);
       } else {
-        alert(res.error || "Không thể tạo đơn hàng.");
+        setFeedback({ type: "error", message: res.error || "Không thể tạo đơn hàng." });
       }
     } catch {
-      alert("Đã xảy ra lỗi khi tạo đơn hàng.");
+      setFeedback({ type: "error", message: "Đã xảy ra lỗi khi tạo đơn hàng." });
     } finally {
       setIsSubmitting(false);
     }
@@ -347,7 +390,7 @@ function OrderCreation() {
           <div className="border-b border-gray-100 p-5 dark:border-gray-800 sm:p-6">
             <div className="flex items-center justify-between">
               <div><h2 className="text-lg font-semibold text-gray-900 dark:text-white/90">Đơn hàng mới</h2><p className="mt-1 text-sm text-gray-500 dark:text-gray-400">#kiểm tra kỹ đơn hàng</p></div>
-              <button onClick={() => setCart([])} className="text-xs font-medium text-red-500 hover:text-red-600">Xóa tất cả</button>
+              <button onClick={() => { setCart([]); setConfirmOutOfStock(false); setFeedback(null); }} className="text-xs font-medium text-red-500 hover:text-red-600">Xóa tất cả</button>
             </div>
             <div className="mt-5 grid grid-cols-3 gap-2 rounded-lg bg-gray-50 p-1 dark:bg-gray-600">
               {(["Tại quán", "Mang đi", "Giao hàng"] as CreateOrderInput["orderType"][]).map((type) => <button key={type} onClick={() => setOrderType(type)} className={`rounded-md px-2 py-2 text-xs font-medium transition ${orderType === type ? "bg-white text-gray-900 shadow-theme-xs dark:bg-gray-800 dark:text-white" : "text-gray-500"}`}>{type}</button>)}
@@ -404,7 +447,7 @@ function OrderCreation() {
                 </label>
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-medium text-gray-600 dark:text-gray-400">Số khách</span>
-                  <input type="number" min="0" max="50" step="0" value={guestCount} onChange={(event) => { const value = Number(event.target.value); if (Number.isFinite(value)) setGuestCount(Math.min(50, Math.max(0, Math.round(value)))); }} className="h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-3 focus:ring-amber-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90" />
+                  <input type="number" min="0" max="50" step="1" value={guestCount} onChange={(event) => { const value = Number(event.target.value); if (Number.isFinite(value)) setGuestCount(Math.min(50, Math.max(0, Math.round(value)))); }} className="h-10 w-full rounded-lg border border-gray-200 bg-white px-3 text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-3 focus:ring-amber-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90" />
                 </label>
               </div>
             )}
@@ -537,12 +580,24 @@ function OrderCreation() {
 
           <div className="border-t border-gray-100 p-5 dark:border-gray-800 sm:p-6">
             <div className="space-y-3 text-sm"><div className="flex justify-between text-gray-500"><span>Tạm tính</span><span className="font-medium text-gray-800 dark:text-white/90">{formatCurrency(subtotal)}</span></div><div className="flex justify-between text-gray-500"><span>Phí giao hàng</span><span className="font-medium text-gray-800 dark:text-white/90">{serviceFee ? formatCurrency(serviceFee) : "Miễn phí"}</span></div><div className="flex justify-between border-t border-dashed border-gray-200 pt-3 text-base font-bold text-gray-900 dark:border-gray-700 dark:text-white"><span>Tổng cộng</span><span className="text-amber-600 dark:text-amber-400">{formatCurrency(total)}</span></div></div>
+            {feedback && (
+              <div
+                role={feedback.type === "error" ? "alert" : "status"}
+                className={`mt-4 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                  feedback.type === "success"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                    : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300"
+                }`}
+              >
+                {feedback.message}
+              </div>
+            )}
             <button
               onClick={handleConfirmOrder}
               disabled={cart.length === 0 || isSubmitting}
               className="mt-5 flex w-full items-center justify-center rounded-lg bg-gray-900 px-5 py-3.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-amber-500 dark:text-white dark:hover:bg-amber-600"
             >
-              {isSubmitting ? "Đang xử lý..." : "Xác nhận đơn hàng"} <span className="ml-2">→</span>
+              {isSubmitting ? "Đang xử lý..." : confirmOutOfStock ? "Vẫn xác nhận tạo đơn" : "Xác nhận đơn hàng"} <span className="ml-2">→</span>
             </button>
           </div>
         </aside>

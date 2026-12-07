@@ -1,4 +1,4 @@
 declare module 'jsvectormap' {
-    const jsVectorMap: any;
+    const jsVectorMap: Record<string, unknown>;
     export default jsVectorMap;
 }

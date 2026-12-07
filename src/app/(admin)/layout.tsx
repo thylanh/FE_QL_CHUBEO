@@ -56,6 +56,11 @@ export default function AdminLayout({
     );
   }
 
+  // Không render shell quản trị khi chưa xác thực (chờ router.replace("/signin"))
+  if (!user) {
+    return null;
+  }
+
   // Dynamic class for main content margin based on sidebar state
   const mainContentMargin = isMobileOpen
     ? "ml-0"

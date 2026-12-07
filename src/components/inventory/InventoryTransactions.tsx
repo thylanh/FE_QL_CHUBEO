@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useBranch } from "@/context/BranchContext";
@@ -209,10 +209,6 @@ export default function InventoryTransactions() {
   }, [loadData, reloadKey]);
 
   const selectedItem = inventory.find((item) => item.id === selectedItemId);
-  const filteredStock = useMemo(
-    () => inventory.filter((item) => !inventoryItemId || item.id === inventoryItemId),
-    [inventory, inventoryItemId]
-  );
   const summaryItems = getSummaryItems(summary);
   const totalIn = getNumber(summary, ["stockInCount", "totalIn", "quantityIn"])
     ?? getNumber(historyTotals, ["stockInCount", "totalIn", "quantityIn"])
@@ -258,8 +254,18 @@ export default function InventoryTransactions() {
       setFormError("Số lượng phải lớn hơn 0.");
       return;
     }
-    if (actionType === "OUT" && parsedQuantity > selectedItem.quantity) {
-      setFormError("Số lượng xuất không được lớn hơn tồn kho hiện tại.");
+    const conversionMultiplier =
+      selectedItem.purchaseUnit &&
+      inputUnit.trim() === selectedItem.purchaseUnit &&
+      typeof selectedItem.conversionRate === "number" &&
+      selectedItem.conversionRate > 0
+        ? selectedItem.conversionRate
+        : 1;
+    const baseQuantityOut = Number((parsedQuantity * conversionMultiplier).toFixed(3));
+    if (actionType === "OUT" && baseQuantityOut > selectedItem.quantity) {
+      setFormError(
+        `Số lượng xuất (${quantityFormat.format(baseQuantityOut)} ${selectedItem.unit}) vượt quá tồn kho hiện tại (${quantityFormat.format(selectedItem.quantity)} ${selectedItem.unit}).`
+      );
       return;
     }
     if (

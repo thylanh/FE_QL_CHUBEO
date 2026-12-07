@@ -181,6 +181,7 @@ export default function BasicTableOne() {
     setDishCategory(item.category || "Món chính");
     setDishDescription(item.description || "");
     setPrice(new Intl.NumberFormat("vi-VN").format(item.price));
+    setDishActive(item.active);
     setImagePreview(item.image || null);
     setSelectedImageFile(null);
     setSelectedIngredients(Object.fromEntries(

@@ -101,14 +101,6 @@ export default function InventoryTable() {
   const totalPages = Math.max(1, Math.ceil(filteredInventory.length / itemsPerPage));
   const visibleInventory = filteredInventory.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
-  // const getConvertedStockQuantity = (item: InventoryItem, amount: number) => {
-  //   if (!item.purchaseUnit || !item.conversionRate || item.conversionRate <= 0) {
-  //     return amount;
-  //   }
-  //   console.log(`Converting ${amount} ${item.purchaseUnit} to ${item.unit} using conversion rate ${item.conversionRate}`);
-  //   return Number((amount * item.conversionRate).toFixed(3));
-  // };
-
   const handleCreateInventoryItem = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const quantity = Number(newItem.quantity);

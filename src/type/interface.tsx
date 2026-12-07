@@ -42,14 +42,27 @@ export interface BranchSummaryMetrics {
     tableCount?: number;
     revenue?: number;
     totalRevenue?: number;
+    todayRevenue?: number;
+    monthRevenue?: number;
     orders?: number | { total?: number; count?: number; completed?: number; pending?: number; processing?: number; cancelled?: number };
     orderCount?: number;
+    totalOrders?: number;
     inventory?: number | { itemCount?: number; totalValue?: number; lowStockCount?: number; outOfStockCount?: number };
     inventoryCount?: number;
     inventoryValue?: number;
+    totalInventoryValue?: number;
     cashbook?: { income?: number; expense?: number; totalIncome?: number; totalExpense?: number; balance?: number };
     menuCount?: number;
+    totalMenuCount?: number;
     employeeCount?: number;
+    totalEmployees?: number;
+}
+
+export interface BranchesSummaryOverview {
+    branches: BranchSummaryMetrics[];
+    totals: BranchSummaryMetrics | null;
+    from?: string;
+    to?: string;
 }
 
 export interface BestSellingItem {

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
-import { Branch, BranchSummaryMetrics, CreateBranchInput, UpdateBranchInput } from "@/type/interface";
+import { Branch, BranchesSummaryOverview, BranchSummaryMetrics, CreateBranchInput, UpdateBranchInput } from "@/type/interface";
 import { apiClient, API_ENDPOINTS, markAllCacheStale } from "@/lib/apiConfig";
 import { useAuth } from "./AuthContext";
 
@@ -24,7 +24,7 @@ type BranchContextType = {
   switchBranch: (id: string) => Promise<{ success: boolean; error?: string }>;
   refreshBranches: () => Promise<void>;
   getBranchDetail: (id: string) => Promise<BranchMutationResult>;
-  getBranchesSummary: (from?: string, to?: string) => Promise<{ success: boolean; data?: BranchSummaryMetrics[]; error?: string }>;
+  getBranchesSummary: (from?: string, to?: string) => Promise<{ success: boolean; data?: BranchesSummaryOverview; error?: string }>;
   getBranchSummary: (id: string, from?: string, to?: string) => Promise<{ success: boolean; data?: BranchSummaryMetrics; error?: string }>;
   createBranch: (data: CreateBranchInput) => Promise<BranchMutationResult>;
   updateBranch: (id: string, data: UpdateBranchInput) => Promise<BranchMutationResult>;

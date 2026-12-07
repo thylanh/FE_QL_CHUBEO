@@ -36,6 +36,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const meRes = await apiClient.auth.me();
       if (meRes.success && meRes.data && "user" in meRes.data && meRes.data.user) {
         const nextUser = meRes.data.user;
+        const remember = typeof window !== "undefined" && !!localStorage.getItem("bunchubeo_token");
+        authStorage.setUser(nextUser, remember);
         setUser((prev) => {
           if (
             prev &&
@@ -69,11 +71,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const storedUser = authStorage.getUser();
       const storedToken = authStorage.getToken();
-      if (storedUser) {
+      if (storedToken && storedUser) {
         setUser(storedUser);
-      }
-      if (storedToken) {
         setToken(storedToken);
+      } else if (storedUser || storedToken) {
+        authStorage.clear();
       }
     } catch (err) {
       console.error("Lỗi khi kiểm tra phiên đăng nhập:", err);

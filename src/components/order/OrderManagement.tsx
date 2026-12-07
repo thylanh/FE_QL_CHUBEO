@@ -83,7 +83,7 @@ export default function OrderManagement() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search] = useState("");
+  const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [dateFilter, setDateFilter] = useState<DateFilter>("today");
   const [page, setPage] = useState(1);
@@ -281,7 +281,16 @@ export default function OrderManagement() {
         </div>
 
         <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="orders-search" className="sr-only">Tìm kiếm đơn hàng</label>
+            <input
+              id="orders-search"
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Tìm mã đơn, bàn, món ăn, nhân viên..."
+              className="h-10 w-full rounded-xl border border-gray-200 bg-white px-3.5 text-sm text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-amber-400 sm:w-72 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-200"
+            />
             <label htmlFor="orders-date-filter" className="sr-only">Lọc theo thời gian</label>
             <select
               id="orders-date-filter"
@@ -306,7 +315,7 @@ export default function OrderManagement() {
 
         {error && (
           <div role="alert" className="mx-5 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 sm:mx-6">
-            <span>{"thao tác không hợp lệ"}</span>
+            <span>{error}</span>
             <button onClick={() => void loadOrders(toOrderPeriod(dateFilter))} className="font-semibold underline underline-offset-2">Thử tải lại</button>
           </div>
         )}

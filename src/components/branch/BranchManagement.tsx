@@ -36,12 +36,22 @@ function formatCurrency(value: number): string {
   return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 0 }).format(value)} đ`;
 }
 
-function extractRevenue(item: BranchSummaryMetrics): number {
+function extractDisplayRevenue(
+  item: BranchSummaryMetrics,
+  mode: "day" | "month" | "custom"
+): number {
+  if (mode === "day") {
+    return Number(item.todayRevenue ?? item.revenue ?? item.totalRevenue ?? 0) || 0;
+  }
+  if (mode === "month") {
+    return Number(item.monthRevenue ?? item.revenue ?? item.totalRevenue ?? 0) || 0;
+  }
   return Number(item.revenue ?? item.totalRevenue ?? 0) || 0;
 }
 
 function extractOrderCount(item: BranchSummaryMetrics): number {
   if (typeof item.orderCount === "number") return item.orderCount;
+  if (typeof item.totalOrders === "number") return item.totalOrders;
   if (typeof item.orders === "number") return item.orders;
   if (item.orders && typeof item.orders === "object") {
     return Number(item.orders.total ?? item.orders.count ?? item.orders.completed ?? 0) || 0;
@@ -51,6 +61,7 @@ function extractOrderCount(item: BranchSummaryMetrics): number {
 
 function extractInventoryValue(item: BranchSummaryMetrics): number {
   if (typeof item.inventoryValue === "number") return item.inventoryValue;
+  if (typeof item.totalInventoryValue === "number") return item.totalInventoryValue;
   if (typeof item.inventory === "number") return item.inventory;
   if (item.inventory && typeof item.inventory === "object") {
     return Number(item.inventory.totalValue ?? 0) || 0;
@@ -64,6 +75,14 @@ function extractInventoryItemCount(item: BranchSummaryMetrics): number {
     return Number(item.inventory.itemCount ?? 0) || 0;
   }
   return 0;
+}
+
+function extractMenuCount(item: BranchSummaryMetrics): number {
+  return Number(item.menuCount ?? item.totalMenuCount ?? 0) || 0;
+}
+
+function extractEmployeeCount(item: BranchSummaryMetrics): number {
+  return Number(item.employeeCount ?? item.totalEmployees ?? 0) || 0;
 }
 
 function extractCashbook(item: BranchSummaryMetrics) {
@@ -95,11 +114,27 @@ export default function BranchManagement() {
   const canManageBranches = user?.role === "ADMIN";
 
   const now = useMemo(() => new Date(), []);
-  const [summaryFrom, setSummaryFrom] = useState(
-    toDateInput(new Date(now.getFullYear(), now.getMonth(), 1))
+  const todayStr = useMemo(() => toDateInput(now), [now]);
+  const monthStartStr = useMemo(
+    () => toDateInput(new Date(now.getFullYear(), now.getMonth(), 1)),
+    [now]
   );
-  const [summaryTo, setSummaryTo] = useState(toDateInput(now));
+  const [summaryFrom, setSummaryFrom] = useState(todayStr);
+  const [summaryTo, setSummaryTo] = useState(todayStr);
+  const revenueMode: "day" | "month" | "custom" =
+    summaryFrom === todayStr && summaryTo === todayStr
+      ? "day"
+      : summaryFrom === monthStartStr && summaryTo === todayStr
+        ? "month"
+        : "custom";
+  const revenueLabel =
+    revenueMode === "day"
+      ? "Doanh thu hôm nay"
+      : revenueMode === "month"
+        ? "Doanh thu tháng này"
+        : "Doanh thu theo kỳ";
   const [branchSummaries, setBranchSummaries] = useState<BranchSummaryMetrics[]>([]);
+  const [systemSummaryTotals, setSystemSummaryTotals] = useState<BranchSummaryMetrics | null>(null);
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
@@ -154,7 +189,8 @@ export default function BranchManagement() {
     if (canManageBranches) {
       const res = await getBranchesSummary(summaryFrom, summaryTo);
       if (res.success && res.data) {
-        setBranchSummaries(res.data);
+        setBranchSummaries(res.data.branches);
+        setSystemSummaryTotals(res.data.totals);
       } else {
         setSummaryError(res.error || "Không thể tải báo cáo tổng hợp chi nhánh.");
       }
@@ -162,6 +198,7 @@ export default function BranchManagement() {
       const res = await getBranchSummary(currentBranchId, summaryFrom, summaryTo);
       if (res.success && res.data) {
         setBranchSummaries([res.data]);
+        setSystemSummaryTotals(res.data);
       } else {
         setSummaryError(res.error || "Không thể tải thống kê chi nhánh.");
       }
@@ -229,22 +266,59 @@ export default function BranchManagement() {
 
   const summary = useMemo(() => {
     const active = branches.filter((b) => b.status === "ACTIVE").length;
-    const totalTables = branches.reduce((sum, b) => sum + (Number(b.tableCount) || 0), 0);
-    const totalEmployees = branches.reduce((sum, b) => {
+    const totalTables =
+      systemSummaryTotals?.tableCount ??
+      branches.reduce((sum, b) => sum + (Number(b.tableCount) || 0), 0);
+    const branchEmployeeSum = branches.reduce((sum, b) => {
       const id = b.id;
-      const empFromSummary = summaryByBranchId.get(id)?.employeeCount;
+      const empFromSummary = summaryByBranchId.get(id)?.employeeCount ?? summaryByBranchId.get(id)?.totalEmployees;
       return sum + (Number(b.employeeCount ?? empFromSummary ?? 0) || 0);
     }, 0);
-    const totalRevenue = branchSummaries.reduce((sum, s) => sum + extractRevenue(s), 0);
+    const totalEmployees = systemSummaryTotals
+      ? extractEmployeeCount(systemSummaryTotals) || branchEmployeeSum
+      : branchEmployeeSum;
+    const displayRevenue = systemSummaryTotals
+      ? extractDisplayRevenue(systemSummaryTotals, revenueMode)
+      : branchSummaries.reduce((sum, s) => sum + extractDisplayRevenue(s, revenueMode), 0);
+    const totalOrders = systemSummaryTotals
+      ? extractOrderCount(systemSummaryTotals)
+      : branchSummaries.reduce((sum, s) => sum + extractOrderCount(s), 0);
+    const inventoryValue = systemSummaryTotals
+      ? extractInventoryValue(systemSummaryTotals)
+      : branchSummaries.reduce((sum, s) => sum + extractInventoryValue(s), 0);
+    const inventoryItemCount = systemSummaryTotals
+      ? extractInventoryItemCount(systemSummaryTotals)
+      : branchSummaries.reduce((sum, s) => sum + extractInventoryItemCount(s), 0);
+    const cashbook = systemSummaryTotals
+      ? extractCashbook(systemSummaryTotals)
+      : branchSummaries.reduce(
+        (acc, s) => {
+          const cb = extractCashbook(s);
+          return {
+            income: acc.income + cb.income,
+            expense: acc.expense + cb.expense,
+            balance: acc.balance + cb.balance,
+          };
+        },
+        { income: 0, expense: 0, balance: 0 }
+      );
+    const menuCount = systemSummaryTotals
+      ? extractMenuCount(systemSummaryTotals)
+      : branchSummaries.reduce((sum, s) => sum + extractMenuCount(s), 0);
     return {
       total: branches.length,
       active,
       inactive: branches.length - active,
       totalTables,
       totalEmployees,
-      totalRevenue,
+      displayRevenue,
+      totalOrders,
+      inventoryValue,
+      inventoryItemCount,
+      cashbook,
+      menuCount,
     };
-  }, [branches, branchSummaries, summaryByBranchId]);
+  }, [branches, branchSummaries, revenueMode, summaryByBranchId, systemSummaryTotals]);
 
   const filteredBranches = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase("vi");
@@ -510,8 +584,8 @@ export default function BranchManagement() {
         <div
           role="alert"
           className={`fixed bottom-6 right-6 z-50 max-w-md rounded-xl px-4 py-3 text-sm font-medium text-white shadow-2xl ${toast.type === "error"
-              ? "bg-red-600"
-              : "bg-gray-900 dark:bg-emerald-600"
+            ? "bg-red-600"
+            : "bg-gray-900 dark:bg-emerald-600"
             }`}
         >
           {toast.type === "error" ? `⚠ ${toast.message}` : `✓ ${toast.message}`}
@@ -545,7 +619,9 @@ export default function BranchManagement() {
           <p className="mt-3 text-2xl font-bold text-gray-900 dark:text-white">
             {isLoading ? "—" : summary.totalTables}
           </p>
-          <p className="mt-1 text-xs text-gray-400">Công suất bàn toàn chuỗi</p>
+          <p className="mt-1 text-xs text-gray-400">
+            {isLoadingSummary ? "Đang tải đơn..." : `${summary.totalOrders.toLocaleString("vi-VN")} đơn trong kỳ`}
+          </p>
         </div>
 
         <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs dark:border-white/[0.05] dark:bg-white/[0.03]">
@@ -558,59 +634,65 @@ export default function BranchManagement() {
           <p className="mt-3 text-2xl font-bold text-gray-900 dark:text-white">
             {isLoading ? "—" : summary.totalEmployees}
           </p>
-          <p className="mt-1 text-xs text-gray-400">Đếm thực tế theo từng chi nhánh</p>
+          <p className="mt-1 text-xs text-gray-400">
+            {summary.menuCount > 0 ? `${summary.menuCount} món đang bán` : "Đếm thực tế theo từng chi nhánh"}
+          </p>
         </div>
 
         <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-xs dark:border-white/[0.05] dark:bg-white/[0.03]">
           <div className="flex items-center justify-between">
             <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {canManageBranches ? "Doanh Thu Toàn Chuỗi" : "Doanh Thu Chi Nhánh"}
+              {canManageBranches ? `${revenueLabel} (Toàn chuỗi)` : revenueLabel}
             </p>
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-xl text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
               💰
             </span>
           </div>
           <p className="mt-3 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-            {isLoadingSummary ? "—" : formatCurrency(summary.totalRevenue)}
+            {isLoadingSummary ? "—" : formatCurrency(summary.displayRevenue)}
           </p>
           <p className="mt-1 text-xs text-gray-400">
-            Từ {summaryFrom} đến {summaryTo}
+            {revenueMode === "day" ? `Ngày ${summaryFrom}` : `Từ ${summaryFrom} đến ${summaryTo}`}
           </p>
         </div>
       </div>
 
-      {/* Bảng so sánh số liệu các chi nhánh (ADMIN từ GET /api/branches/summary) */}
-      {canManageBranches && (
+      {/* Bảng tổng hợp số liệu chi nhánh (ADMIN từ GET /api/branches/summary, MANAGER từ GET /api/branches/:id/summary) */}
+      {canViewBranches && (
         <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-xs dark:border-white/[0.05] dark:bg-white/[0.02]">
           <div className="flex flex-col gap-3 border-b border-gray-100 px-5 py-4 dark:border-white/[0.05] sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-base font-bold text-gray-900 dark:text-white">
-                📊 So sánh số liệu từng chi nhánh
+                {canManageBranches ? "📊 So sánh số liệu từng chi nhánh" : "📊 Tổng hợp số liệu chi nhánh"}
               </h2>
               <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
-                Tổng hợp doanh thu, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự theo từng cơ sở
+                Tổng hợp {revenueLabel.toLowerCase()}, đơn hàng, tồn kho, thu chi, thực đơn và nhân sự
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
-                  const today = toDateInput(new Date());
-                  setSummaryFrom(today);
-                  setSummaryTo(today);
+                  setSummaryFrom(todayStr);
+                  setSummaryTo(todayStr);
                 }}
-                className="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300"
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${revenueMode === "day"
+                    ? "border-amber-500 bg-amber-500 text-white"
+                    : "border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300"
+                  }`}
               >
                 Hôm nay
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const current = new Date();
-                  setSummaryFrom(toDateInput(new Date(current.getFullYear(), current.getMonth(), 1)));
-                  setSummaryTo(toDateInput(current));
+                  setSummaryFrom(monthStartStr);
+                  setSummaryTo(todayStr);
                 }}
-                className="rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300"
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${revenueMode === "month"
+                    ? "border-amber-500 bg-amber-500 text-white"
+                    : "border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300"
+                  }`}
               >
                 Tháng này
               </button>
@@ -643,7 +725,7 @@ export default function BranchManagement() {
               <thead className="bg-gray-50/80 text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:bg-white/[0.02] dark:text-gray-400">
                 <tr>
                   <th className="px-5 py-3">Chi nhánh</th>
-                  <th className="px-4 py-3 text-right">Doanh thu</th>
+                  <th className="px-4 py-3 text-right">{revenueLabel}</th>
                   <th className="px-4 py-3 text-right">Đơn hàng</th>
                   <th className="px-4 py-3 text-right">Giá trị kho</th>
                   <th className="px-4 py-3 text-right">Thu / Chi (Quỹ)</th>
@@ -678,6 +760,7 @@ export default function BranchManagement() {
                     const bCode = item.code || item.branch?.code || matched?.code || "";
                     const cashbook = extractCashbook(item);
                     const isActiveSession = Boolean(bId) && bId === currentBranchId;
+                    const displayRev = extractDisplayRevenue(item, revenueMode);
 
                     return (
                       <tr
@@ -689,7 +772,7 @@ export default function BranchManagement() {
                           {bCode && <span className="text-[11px] text-gray-400">{bCode}</span>}
                         </td>
                         <td className="px-4 py-3.5 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                          {formatCurrency(extractRevenue(item))}
+                          {formatCurrency(displayRev)}
                         </td>
                         <td className="px-4 py-3.5 text-right font-semibold text-gray-800 dark:text-gray-200">
                           {extractOrderCount(item).toLocaleString("vi-VN")} đơn
@@ -711,25 +794,33 @@ export default function BranchManagement() {
                           </div>
                         </td>
                         <td className="px-4 py-3.5 text-center font-medium text-gray-700 dark:text-gray-300">
-                          {item.menuCount ?? 0}
+                          {extractMenuCount(item)}
                         </td>
                         <td className="px-4 py-3.5 text-center font-medium text-gray-700 dark:text-gray-300">
-                          {item.employeeCount ?? matched?.employeeCount ?? 0}
+                          {extractEmployeeCount(item) || matched?.employeeCount || 0}
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          {matched && (
+                          {canManageBranches && matched ? (
                             <button
                               type="button"
                               disabled={isActiveSession || isSwitching || matched.status !== "ACTIVE"}
                               onClick={() => void handleSwitchActiveBranch(matched)}
                               className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${isActiveSession
-                                  ? "bg-amber-500 text-white"
-                                  : "border border-gray-200 text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:text-gray-300"
+                                ? "bg-amber-500 text-white"
+                                : "border border-gray-200 text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:text-gray-300"
                                 }`}
                             >
                               {isActiveSession ? "✓ Đang làm việc" : "Chuyển tới"}
                             </button>
-                          )}
+                          ) : matched ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenDetailModal(matched)}
+                              className="rounded-lg border border-gray-200 px-3 py-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 dark:border-white/10 dark:text-gray-300 dark:hover:bg-white/5"
+                            >
+                              Xem chi tiết
+                            </button>
+                          ) : null}
                         </td>
                       </tr>
                     );
@@ -741,7 +832,6 @@ export default function BranchManagement() {
         </section>
       )}
 
-      {/* Error banner */}
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-300">
           <span>{error}</span>
@@ -762,8 +852,8 @@ export default function BranchManagement() {
             type="button"
             onClick={() => setStatusFilter("ALL")}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "ALL"
-                ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
-                : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+              ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
+              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
               }`}
           >
             Tất cả ({branches.length})
@@ -772,8 +862,8 @@ export default function BranchManagement() {
             type="button"
             onClick={() => setStatusFilter("ACTIVE")}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "ACTIVE"
-                ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
-                : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+              ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
+              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
               }`}
           >
             Đang hoạt động ({summary.active})
@@ -782,8 +872,8 @@ export default function BranchManagement() {
             type="button"
             onClick={() => setStatusFilter("INACTIVE")}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${statusFilter === "INACTIVE"
-                ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
-                : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+              ? "bg-white text-gray-900 shadow-xs dark:bg-gray-800 dark:text-white"
+              : "text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
               }`}
           >
             Tạm dừng ({summary.inactive})
@@ -857,8 +947,8 @@ export default function BranchManagement() {
               <div
                 key={branch.id || `${branch.code || "branch"}-${index}`}
                 className={`relative flex flex-col justify-between overflow-hidden rounded-2xl border bg-white p-5 shadow-xs transition hover:shadow-md dark:bg-white/[0.02] ${isCurrentlySelected
-                    ? "border-amber-500 ring-2 ring-amber-500/20 dark:border-amber-500"
-                    : "border-gray-200 dark:border-white/[0.06]"
+                  ? "border-amber-500 ring-2 ring-amber-500/20 dark:border-amber-500"
+                  : "border-gray-200 dark:border-white/[0.06]"
                   }`}
               >
                 <div>
@@ -875,8 +965,8 @@ export default function BranchManagement() {
                     </div>
                     <span
                       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${branch.status === "ACTIVE"
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
-                          : "bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400"
+                        ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
+                        : "bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400"
                         }`}
                     >
                       {branch.status === "ACTIVE" ? "🟢 Hoạt động" : "⚪ Tạm dừng"}
@@ -914,13 +1004,15 @@ export default function BranchManagement() {
                     <div className="rounded-xl bg-gray-50 p-2 dark:bg-white/[0.02]">
                       <p className="text-[10px] text-gray-400">Nhân viên</p>
                       <p className="mt-0.5 text-xs font-bold text-gray-800 dark:text-gray-200">
-                        {branch.employeeCount ?? bSummary?.employeeCount ?? 0}
+                        {branch.employeeCount ?? (bSummary ? extractEmployeeCount(bSummary) : 0)}
                       </p>
                     </div>
                     <div className="rounded-xl bg-emerald-50/70 p-2 dark:bg-emerald-500/10">
-                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300">Doanh thu</p>
+                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                        {revenueMode === "day" ? "Doanh thu ngày" : revenueMode === "month" ? "Doanh thu tháng" : "Doanh thu"}
+                      </p>
                       <p className="mt-0.5 truncate text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                        {bSummary ? formatCurrency(extractRevenue(bSummary)) : "—"}
+                        {bSummary ? formatCurrency(extractDisplayRevenue(bSummary, revenueMode)) : "—"}
                       </p>
                     </div>
                   </div>
@@ -933,8 +1025,8 @@ export default function BranchManagement() {
                       disabled={isCurrentlySelected || isSwitching || branch.status !== "ACTIVE"}
                       onClick={() => void handleSwitchActiveBranch(branch)}
                       className={`flex-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${isCurrentlySelected
-                          ? "bg-amber-500 text-white shadow-xs"
-                          : "border border-gray-200 bg-white text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
+                        ? "bg-amber-500 text-white shadow-xs"
+                        : "border border-gray-200 bg-white text-gray-700 hover:border-amber-400 hover:text-amber-600 disabled:opacity-50 dark:border-white/10 dark:bg-white/5 dark:text-gray-300"
                         }`}
                     >
                       {isCurrentlySelected ? "✓ Đang làm việc" : "Chuyển làm việc"}
@@ -1000,8 +1092,8 @@ export default function BranchManagement() {
             {detailBranch && (
               <span
                 className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${detailBranch.status === "ACTIVE"
-                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
-                    : "bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300"
+                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400"
+                  : "bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300"
                   }`}
               >
                 {detailBranch.status === "ACTIVE" ? "Đang hoạt động" : "Tạm dừng"}
@@ -1023,9 +1115,9 @@ export default function BranchManagement() {
           {detailSummary && (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
               <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-3 dark:border-emerald-500/20 dark:bg-emerald-500/10">
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">Doanh thu</p>
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">{revenueLabel}</p>
                 <p className="mt-1 text-sm font-bold text-emerald-700 dark:text-emerald-400">
-                  {formatCurrency(extractRevenue(detailSummary))}
+                  {formatCurrency(extractDisplayRevenue(detailSummary, revenueMode))}
                 </p>
               </div>
               <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-white/[0.06] dark:bg-white/[0.03]">
@@ -1039,23 +1131,31 @@ export default function BranchManagement() {
                 <p className="mt-1 text-sm font-bold text-gray-900 dark:text-white">
                   {formatCurrency(extractInventoryValue(detailSummary))}
                 </p>
+                {extractInventoryItemCount(detailSummary) > 0 && (
+                  <p className="mt-0.5 text-[10px] text-gray-400">
+                    {extractInventoryItemCount(detailSummary)} mặt hàng
+                  </p>
+                )}
               </div>
               <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-white/[0.06] dark:bg-white/[0.03]">
                 <p className="text-[11px] text-gray-500 dark:text-gray-400">Quỹ thu chi</p>
                 <p className="mt-1 text-sm font-bold text-gray-900 dark:text-white">
                   {formatCurrency(extractCashbook(detailSummary).balance)}
                 </p>
+                <p className="mt-0.5 text-[10px] text-gray-400">
+                  +{formatCurrency(extractCashbook(detailSummary).income)} / -{formatCurrency(extractCashbook(detailSummary).expense)}
+                </p>
               </div>
               <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-white/[0.06] dark:bg-white/[0.03]">
                 <p className="text-[11px] text-gray-500 dark:text-gray-400">Số món thực đơn</p>
                 <p className="mt-1 text-sm font-bold text-gray-900 dark:text-white">
-                  {detailSummary.menuCount ?? 0} món
+                  {extractMenuCount(detailSummary)} món
                 </p>
               </div>
               <div className="rounded-xl border border-gray-100 bg-gray-50 p-3 dark:border-white/[0.06] dark:bg-white/[0.03]">
                 <p className="text-[11px] text-gray-500 dark:text-gray-400">Nhân sự</p>
                 <p className="mt-1 text-sm font-bold text-gray-900 dark:text-white">
-                  {detailSummary.employeeCount ?? detailBranch?.employeeCount ?? 0} người
+                  {extractEmployeeCount(detailSummary) || detailBranch?.employeeCount || 0} người
                 </p>
               </div>
             </div>

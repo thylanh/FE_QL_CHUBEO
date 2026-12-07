@@ -1,4 +1,4 @@
-import { authStorage } from "@/lib/apiConfig";
+import { API_BASE_URL, API_ENDPOINTS, authStorage } from "@/lib/apiConfig";
 
 interface CloudinaryUploadResponse {
   success?: boolean;
@@ -13,17 +13,17 @@ export async function uploadImageToCloudinary(file: File): Promise<string> {
   const token = authStorage.getToken();
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch("https://be-ql-chubeo.onrender.com/api/uploads/image", {
+  const uploadUrl = `${API_BASE_URL}${API_ENDPOINTS.UPLOADS.IMAGE}`;
+  const response = await fetch(uploadUrl, {
     method: "POST",
     headers,
     body: formData,
     credentials: "include",
   });
-  const result = (await response.json()) as CloudinaryUploadResponse;
-  console.log("Cloudinary Upload Response:", result.secureUrl); // Log the response for debugging
+  const result = (await response.json().catch(() => ({}))) as CloudinaryUploadResponse;
 
   if (!response.ok || !result.secureUrl) {
-    throw new Error(result.error || "Không thể tải ảnh lên Cloudinary123.");
+    throw new Error(result.error || `Không thể tải ảnh lên máy chủ (HTTP ${response.status}).`);
   }
 
   return result.secureUrl;

@@ -1,4 +1,4 @@
-import { Role, User, Branch, BranchSummaryMetrics, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -186,8 +186,11 @@ export const API_ENDPOINTS = {
         ITEM_SUMMARY: (id: string) => `/api/branches/${id}/summary`,
         SWITCH: (id: string) => `/api/branches/${id}/switch`,
     },
+    UPLOADS: {
+        IMAGE: "/api/uploads/image",
+    },
 } as const;
-const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
 const API_TIMEOUT_MS = Math.max(15000, Number(process.env.NEXT_PUBLIC_API_TIMEOUT_MS || 20000));
 const API_COLD_START_TIMEOUT_MS = Math.max(70000, API_TIMEOUT_MS);
 const API_CACHE_TTL_MS = Number(process.env.NEXT_PUBLIC_API_CACHE_TTL_MS || 60000);
@@ -200,19 +203,31 @@ const LEGACY_API_CACHE_STORAGE_KEY = "bunchubeo_api_cache_v1";
 // ==========================================
 export type ActionPermission =
     | "MANAGE_USERS"          // ADMIN
+    | "MANAGE_BRANCHES"       // ADMIN, MANAGER
     | "VIEW_ORDERS"           // ADMIN, MANAGER, STAFF
     | "CREATE_ORDER"          // ADMIN, MANAGER, STAFF
     | "UPDATE_ORDER_STATUS"   // ADMIN, MANAGER
+    | "MANAGE_MENU"           // ADMIN, MANAGER
     | "VIEW_INVENTORY"        // ADMIN, MANAGER, STAFF
     | "ADJUST_INVENTORY"      // ADMIN, MANAGER
+    | "MANAGE_CASHBOOK"       // ADMIN, MANAGER, STAFF
+    | "MANAGE_ATTENDANCE"     // ADMIN, MANAGER, STAFF
+    | "APPROVE_ATTENDANCE"    // ADMIN, MANAGER
+    | "MANAGE_PAYROLL"        // ADMIN, MANAGER
     | "VIEW_REPORTS";         // ADMIN, MANAGER
 export const ROLE_PERMISSIONS: Record<ActionPermission, Role[]> = {
     MANAGE_USERS: ["ADMIN"],
+    MANAGE_BRANCHES: ["ADMIN", "MANAGER"],
     VIEW_ORDERS: ["ADMIN", "MANAGER", "STAFF"],
     CREATE_ORDER: ["ADMIN", "MANAGER", "STAFF"],
     UPDATE_ORDER_STATUS: ["ADMIN", "MANAGER"],
+    MANAGE_MENU: ["ADMIN", "MANAGER"],
     VIEW_INVENTORY: ["ADMIN", "MANAGER", "STAFF"],
     ADJUST_INVENTORY: ["ADMIN", "MANAGER"],
+    MANAGE_CASHBOOK: ["ADMIN", "MANAGER", "STAFF"],
+    MANAGE_ATTENDANCE: ["ADMIN", "MANAGER", "STAFF"],
+    APPROVE_ATTENDANCE: ["ADMIN", "MANAGER"],
+    MANAGE_PAYROLL: ["ADMIN", "MANAGER"],
     VIEW_REPORTS: ["ADMIN", "MANAGER"],
 };
 export function hasPermission(role: Role | undefined | null, action: ActionPermission): boolean {
@@ -1301,6 +1316,157 @@ function buildExpenseBreakdownFromRows(rows: FinancialSummaryRow[]): { label: st
     return result;
 }
 
+function toFiniteNumber(value: unknown): number | undefined {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+}
+
+function hasSummaryMetrics(record: Record<string, unknown>): boolean {
+    const keys = [
+        "revenue",
+        "totalRevenue",
+        "todayRevenue",
+        "monthRevenue",
+        "orders",
+        "orderCount",
+        "totalOrders",
+        "inventory",
+        "inventoryCount",
+        "inventoryValue",
+        "totalInventoryValue",
+        "cashbook",
+        "menuCount",
+        "totalMenuCount",
+        "employeeCount",
+        "totalEmployees",
+    ];
+    return keys.some((key) => record[key] !== undefined && record[key] !== null);
+}
+
+export function normalizeBranchSummaryItem(raw: unknown): BranchSummaryMetrics {
+    if (!raw || typeof raw !== "object") return {};
+    const obj = raw as Record<string, unknown>;
+    const nestedSummary =
+        obj.summary && typeof obj.summary === "object" && !Array.isArray(obj.summary)
+            ? (obj.summary as Record<string, unknown>)
+            : null;
+    const nestedBranch =
+        obj.branch && typeof obj.branch === "object" && !Array.isArray(obj.branch)
+            ? (obj.branch as Record<string, unknown>)
+            : null;
+
+    const merged: Record<string, unknown> = {
+        ...(nestedSummary ?? {}),
+        ...obj,
+    };
+
+    const revenue = toFiniteNumber(merged.revenue);
+    const totalRevenue = toFiniteNumber(merged.totalRevenue);
+    const todayRevenue = toFiniteNumber(merged.todayRevenue);
+    const monthRevenue = toFiniteNumber(merged.monthRevenue);
+    const orderCount = toFiniteNumber(merged.orderCount);
+    const totalOrders = toFiniteNumber(merged.totalOrders);
+    const inventoryCount = toFiniteNumber(merged.inventoryCount);
+    const inventoryValue = toFiniteNumber(merged.inventoryValue);
+    const totalInventoryValue = toFiniteNumber(merged.totalInventoryValue);
+    const menuCount = toFiniteNumber(merged.menuCount);
+    const totalMenuCount = toFiniteNumber(merged.totalMenuCount);
+    const employeeCount = toFiniteNumber(merged.employeeCount);
+    const totalEmployees = toFiniteNumber(merged.totalEmployees);
+    const tableCount = toFiniteNumber(merged.tableCount ?? nestedBranch?.tableCount);
+
+    return {
+        ...(merged as BranchSummaryMetrics),
+        branchId:
+            (typeof merged.branchId === "string" && merged.branchId) ||
+            (typeof nestedBranch?.id === "string" ? nestedBranch.id : undefined),
+        id:
+            (typeof merged.id === "string" && merged.id) ||
+            (typeof nestedBranch?.id === "string" ? nestedBranch.id : undefined),
+        code:
+            (typeof merged.code === "string" && merged.code) ||
+            (typeof nestedBranch?.code === "string" ? nestedBranch.code : undefined),
+        name:
+            (typeof merged.name === "string" && merged.name) ||
+            (typeof nestedBranch?.name === "string" ? nestedBranch.name : undefined),
+        status: (merged.status ?? nestedBranch?.status) as BranchSummaryMetrics["status"],
+        isHeadquarters:
+            typeof merged.isHeadquarters === "boolean"
+                ? merged.isHeadquarters
+                : typeof nestedBranch?.isHeadquarters === "boolean"
+                    ? nestedBranch.isHeadquarters
+                    : undefined,
+        ...(tableCount !== undefined ? { tableCount } : {}),
+        ...(revenue !== undefined ? { revenue } : {}),
+        ...(totalRevenue !== undefined ? { totalRevenue } : {}),
+        ...(todayRevenue !== undefined ? { todayRevenue } : {}),
+        ...(monthRevenue !== undefined ? { monthRevenue } : {}),
+        ...(orderCount !== undefined ? { orderCount } : {}),
+        ...(totalOrders !== undefined ? { totalOrders } : {}),
+        ...(inventoryCount !== undefined ? { inventoryCount } : {}),
+        ...(inventoryValue !== undefined ? { inventoryValue } : {}),
+        ...(totalInventoryValue !== undefined ? { totalInventoryValue } : {}),
+        ...(menuCount !== undefined ? { menuCount } : {}),
+        ...(totalMenuCount !== undefined ? { totalMenuCount } : {}),
+        ...(employeeCount !== undefined ? { employeeCount } : {}),
+        ...(totalEmployees !== undefined ? { totalEmployees } : {}),
+    };
+}
+
+export function normalizeBranchesSummaryPayload(
+    raw: unknown,
+    from?: string,
+    to?: string
+): BranchesSummaryOverview {
+    if (Array.isArray(raw)) {
+        return {
+            branches: raw.map(normalizeBranchSummaryItem),
+            totals: null,
+            from,
+            to,
+        };
+    }
+
+    if (!raw || typeof raw !== "object") {
+        return { branches: [], totals: null, from, to };
+    }
+
+    const obj = raw as Record<string, unknown>;
+    const rawList =
+        (Array.isArray(obj.branches) && obj.branches) ||
+        (Array.isArray(obj.items) && obj.items) ||
+        (Array.isArray(obj.data) && obj.data) ||
+        (Array.isArray(obj.summary) && obj.summary) ||
+        [];
+
+    const branches = rawList.map(normalizeBranchSummaryItem);
+
+    const rootTotalsCandidate =
+        obj.totals && typeof obj.totals === "object" && !Array.isArray(obj.totals)
+            ? (obj.totals as Record<string, unknown>)
+            : obj.summary && typeof obj.summary === "object" && !Array.isArray(obj.summary)
+                ? (obj.summary as Record<string, unknown>)
+                : null;
+
+    const mergedRoot: Record<string, unknown> = {
+        ...(rootTotalsCandidate ?? {}),
+        ...obj,
+    };
+
+    const totals = hasSummaryMetrics(mergedRoot) ? normalizeBranchSummaryItem(mergedRoot) : null;
+
+    return {
+        branches,
+        totals,
+        from: typeof obj.from === "string" ? obj.from : from,
+        to: typeof obj.to === "string" ? obj.to : to,
+    };
+}
+
 export const apiClient = {
     clearCache: invalidateAllCache,
     markCacheStale: markAllCacheStale,
@@ -2381,37 +2547,37 @@ export const apiClient = {
                 data: branch,
             };
         },
-        async getSummary(from?: string, to?: string) {
+        async getSummary(from?: string, to?: string): Promise<ApiResponse<BranchesSummaryOverview>> {
             const params = new URLSearchParams();
             if (from) params.append("from", from);
             if (to) params.append("to", to);
             const query = params.toString();
-            const response = await fetchWithAuth<BranchSummaryMetrics[] | { branches?: BranchSummaryMetrics[]; summary?: BranchSummaryMetrics[] }>(
+            const response = await fetchWithAuth<unknown>(
                 `${API_ENDPOINTS.BRANCHES.SUMMARY}${query ? `?${query}` : ""}`
             );
             if (!response.success || response.data === undefined) {
                 return { ...response, data: undefined };
             }
-            const list = Array.isArray(response.data)
-                ? response.data
-                : Array.isArray(response.data?.branches)
-                    ? response.data.branches
-                    : Array.isArray(response.data?.summary)
-                        ? response.data.summary
-                        : [];
             return {
                 ...response,
-                data: list,
+                data: normalizeBranchesSummaryPayload(response.data, from, to),
             };
         },
-        async getBranchSummary(id: string, from?: string, to?: string) {
+        async getBranchSummary(id: string, from?: string, to?: string): Promise<ApiResponse<BranchSummaryMetrics>> {
             const params = new URLSearchParams();
             if (from) params.append("from", from);
             if (to) params.append("to", to);
             const query = params.toString();
-            return fetchWithAuth<BranchSummaryMetrics>(
+            const response = await fetchWithAuth<unknown>(
                 `${API_ENDPOINTS.BRANCHES.ITEM_SUMMARY(id)}${query ? `?${query}` : ""}`
             );
+            if (!response.success || response.data === undefined) {
+                return { ...response, data: undefined };
+            }
+            return {
+                ...response,
+                data: normalizeBranchSummaryItem(response.data),
+            };
         },
         async switchBranch(id: string) {
             let response = await fetchWithAuth<{ branchId?: string; branch?: Branch; user?: Partial<User> }>(
@@ -2446,6 +2612,7 @@ export const apiClient = {
             });
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.SUMMARY);
             }
             if (!response.success || response.data === undefined) {
                 return {
@@ -2478,6 +2645,7 @@ export const apiClient = {
             });
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.SUMMARY);
                 invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.ITEM_BY_ID(id));
             }
             if (!response.success || response.data === undefined) {
@@ -2500,6 +2668,7 @@ export const apiClient = {
             });
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.SUMMARY);
                 invalidateCacheByPrefix(API_ENDPOINTS.BRANCHES.ITEM_BY_ID(id));
             }
             return response;
