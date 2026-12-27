@@ -295,19 +295,14 @@ export default function InventoryAiImportModal({
             (i) => i.id === patch.selectedInventoryId
           );
           if (invItem) {
+            const pUnit = invItem.purchaseUnit || invItem.unit;
             const normRaw = normalizeUnit(next.rawUnit);
-            if (normRaw === normalizeUnit(invItem.unit)) {
+            if (normRaw === normalizeUnit(pUnit)) {
+              next.inputUnit = pUnit;
+            } else if (normRaw === normalizeUnit(invItem.unit)) {
               next.inputUnit = invItem.unit;
-            } else if (
-              invItem.purchaseUnit &&
-              normRaw === normalizeUnit(invItem.purchaseUnit)
-            ) {
-              next.inputUnit = invItem.purchaseUnit;
             } else {
-              next.inputUnit =
-                next.type === "OUT"
-                  ? invItem.unit
-                  : invItem.purchaseUnit || invItem.unit;
+              next.inputUnit = pUnit;
             }
           }
         } else if (patch.selectedInventoryId === CREATE_NEW_OPTION) {
@@ -332,11 +327,7 @@ export default function InventoryAiImportModal({
         newItemName: "",
         newItemUnit: "kg",
         quantity: "1",
-        inputUnit: firstInv
-          ? defaultType === "OUT"
-            ? firstInv.unit
-            : firstInv.purchaseUnit || firstInv.unit
-          : "kg",
+        inputUnit: firstInv ? firstInv.purchaseUnit || firstInv.unit : "kg",
         totalCost: "",
       },
     ]);
@@ -353,7 +344,7 @@ export default function InventoryAiImportModal({
     for (const item of inventory) {
       balanceByKey.set(`id:${item.id}`, {
         name: item.name,
-        unit: item.unit,
+        unit: item.purchaseUnit || item.unit,
         available: item.quantity,
         out: 0,
       });
@@ -367,23 +358,26 @@ export default function InventoryAiImportModal({
       if (row.selectedInventoryId !== CREATE_NEW_OPTION) {
         const invItem = inventory.find((i) => i.id === row.selectedInventoryId);
         if (!invItem) continue;
+        const pUnit = invItem.purchaseUnit || invItem.unit;
         let multiplier = 1;
-        if (
-          invItem.purchaseUnit &&
-          row.inputUnit === invItem.purchaseUnit &&
-          invItem.purchaseUnit !== invItem.unit
-        ) {
-          multiplier = Number(invItem.conversionRate ?? 1);
+        if (row.inputUnit === pUnit) {
+          multiplier = 1;
         } else if (
-          row.inputUnit.toLowerCase() === "kg" &&
-          invItem.unit.toLowerCase() === "g"
+          row.inputUnit === invItem.unit &&
+          invItem.unit !== pUnit &&
+          Number(invItem.conversionRate ?? 1) > 0
         ) {
-          multiplier = 1000;
+          multiplier = 1 / Number(invItem.conversionRate ?? 1);
         } else if (
           row.inputUnit.toLowerCase() === "g" &&
-          invItem.unit.toLowerCase() === "kg"
+          pUnit.toLowerCase() === "kg"
         ) {
           multiplier = 0.001;
+        } else if (
+          row.inputUnit.toLowerCase() === "kg" &&
+          pUnit.toLowerCase() === "g"
+        ) {
+          multiplier = 1000;
         }
         const entry = balanceByKey.get(`id:${invItem.id}`)!;
         if (row.type === "IN") {
@@ -804,12 +798,12 @@ export default function InventoryAiImportModal({
                       ? Array.from(
                           new Set(
                             [
+                              matchedItem.purchaseUnit || matchedItem.unit,
                               matchedItem.unit,
-                              matchedItem.purchaseUnit,
-                              ...(matchedItem.unit.toLowerCase() === "g"
+                              ...((matchedItem.purchaseUnit || matchedItem.unit).toLowerCase() === "g"
                                 ? ["kg"]
                                 : []),
-                              ...(matchedItem.unit.toLowerCase() === "kg"
+                              ...((matchedItem.purchaseUnit || matchedItem.unit).toLowerCase() === "kg"
                                 ? ["g"]
                                 : []),
                             ].filter((u): u is string => Boolean(u))
@@ -879,7 +873,7 @@ export default function InventoryAiImportModal({
                             {inventory.map((inv) => (
                               <option key={inv.id} value={inv.id}>
                                 {inv.name} (tồn {quantityFormat.format(inv.quantity)}{" "}
-                                {inv.unit})
+                                {inv.purchaseUnit || inv.unit})
                               </option>
                             ))}
                           </select>

@@ -73,6 +73,11 @@ function getSummaryItemId(item: InventoryTransactionItemSummary) {
   return item.inventoryItemId || item.itemId || item.id || item.inventoryItem?.id || "";
 }
 
+function getPurchaseUnit(item?: InventoryItem | null): string {
+  if (!item) return "";
+  return item.purchaseUnit?.trim() || item.unit.trim();
+}
+
 export default function InventoryTransactions() {
   const { user } = useAuth();
   const { currentBranchId } = useBranch();
@@ -227,11 +232,7 @@ export default function InventoryTransactions() {
     const defaultItem = item ?? inventory[0];
     setActionType(selectedAction);
     setSelectedItemId(defaultItem?.id ?? "");
-    setInputUnit(
-      selectedAction === "OUT"
-        ? (defaultItem?.unit || "")
-        : (defaultItem?.purchaseUnit || defaultItem?.unit || "")
-    );
+    setInputUnit(getPurchaseUnit(defaultItem));
     setQuantity("");
     setUnitCost("");
     setTotalCost("");
@@ -244,11 +245,7 @@ export default function InventoryTransactions() {
   const handleItemChange = (id: string) => {
     const item = inventory.find((candidate) => candidate.id === id);
     setSelectedItemId(id);
-    setInputUnit(
-      actionType === "OUT"
-        ? (item?.unit || "")
-        : (item?.purchaseUnit || item?.unit || "")
-    );
+    setInputUnit(getPurchaseUnit(item));
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -265,17 +262,18 @@ export default function InventoryTransactions() {
       setFormError("Số lượng phải lớn hơn 0.");
       return;
     }
-    const conversionMultiplier =
-      selectedItem.purchaseUnit &&
-      inputUnit.trim() === selectedItem.purchaseUnit &&
+    const storageUnit = getPurchaseUnit(selectedItem);
+    const purchaseFactor =
+      inputUnit.trim() !== storageUnit &&
+      inputUnit.trim() === selectedItem.unit &&
       typeof selectedItem.conversionRate === "number" &&
       selectedItem.conversionRate > 0
-        ? selectedItem.conversionRate
+        ? 1 / selectedItem.conversionRate
         : 1;
-    const baseQuantityOut = Number((parsedQuantity * conversionMultiplier).toFixed(3));
-    if (actionType === "OUT" && baseQuantityOut > selectedItem.quantity) {
+    const purchaseQuantityOut = Number((parsedQuantity * purchaseFactor).toFixed(4));
+    if (actionType === "OUT" && purchaseQuantityOut > selectedItem.quantity + 1e-6) {
       setFormError(
-        `Số lượng xuất (${quantityFormat.format(baseQuantityOut)} ${selectedItem.unit}) vượt quá tồn kho hiện tại (${quantityFormat.format(selectedItem.quantity)} ${selectedItem.unit}).`
+        `Số lượng xuất (${quantityFormat.format(purchaseQuantityOut)} ${storageUnit}) vượt quá tồn kho hiện tại (${quantityFormat.format(selectedItem.quantity)} ${storageUnit}).`
       );
       return;
     }
@@ -456,20 +454,20 @@ export default function InventoryTransactions() {
           <div className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Nguyên liệu
               <select required value={selectedItemId} onChange={(event) => handleItemChange(event.target.value)} className={inputClassName}>
-                {inventory.map((item) => <option key={item.id} value={item.id}>{item.name} — tồn {quantityFormat.format(item.quantity)} {item.unit}</option>)}
+                {inventory.map((item) => <option key={item.id} value={item.id}>{item.name} — tồn {quantityFormat.format(item.quantity)} {getPurchaseUnit(item)}</option>)}
               </select>
             </label>
             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Số lượng
               <input required type="number" min="0.001" step="any" value={quantity} onChange={(event) => setQuantity(event.target.value)} placeholder="Nhập số lượng" className={inputClassName} />
             </label>
             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Đơn vị {actionType === "IN" ? "nhập" : "xuất"}
-              {selectedItem?.purchaseUnit && selectedItem.purchaseUnit !== selectedItem.unit ? (
+              {selectedItem && selectedItem.unit && selectedItem.unit !== getPurchaseUnit(selectedItem) ? (
                 <select value={inputUnit} onChange={(event) => setInputUnit(event.target.value)} className={inputClassName}>
-                  <option value={selectedItem.unit}>{selectedItem.unit} (đơn vị tồn kho)</option>
-                  <option value={selectedItem.purchaseUnit}>{selectedItem.purchaseUnit} (1 {selectedItem.purchaseUnit} = {selectedItem.conversionRate ?? 1} {selectedItem.unit})</option>
+                  <option value={getPurchaseUnit(selectedItem)}>{getPurchaseUnit(selectedItem)} (đơn vị mua / lưu kho)</option>
+                  <option value={selectedItem.unit}>{selectedItem.unit} (1 {getPurchaseUnit(selectedItem)} = {selectedItem.conversionRate ?? 1} {selectedItem.unit})</option>
                 </select>
               ) : (
-                <input required readOnly type="text" value={inputUnit} placeholder={selectedItem?.unit || "Đơn vị"} className={`${inputClassName} cursor-not-allowed bg-gray-50 dark:bg-gray-800`} />
+                <input required readOnly type="text" value={inputUnit} placeholder={getPurchaseUnit(selectedItem) || "Đơn vị"} className={`${inputClassName} cursor-not-allowed bg-gray-50 dark:bg-gray-800`} />
               )}
             </label>
             {actionType === "IN" && (
@@ -518,6 +516,7 @@ export default function InventoryTransactions() {
                 {summaryItems.map((item) => {
                   const itemId = getSummaryItemId(item);
                   const stockItem = inventory.find((candidate) => candidate.id === itemId);
+                  const displayUnit = getPurchaseUnit(stockItem) || item.unit || item.inventoryItem?.unit || "";
                   const name = item.itemName || item.name || item.inventoryItem?.name || stockItem?.name || "Nguyên liệu";
                   const inQty = item.stockInQuantity ?? item.totalIn ?? 0;
                   const outQty = item.stockOutQuantity ?? item.totalOut ?? 0;
@@ -526,10 +525,10 @@ export default function InventoryTransactions() {
                     <TableRow key={itemId || name} className="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]">
                       <TableCell className="px-5 py-3.5">
                         <span className="block font-semibold text-gray-800 dark:text-white/90">{name}</span>
-                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">Tồn hiện tại: {quantityFormat.format(stockItem?.quantity ?? 0)} {item.unit || item.inventoryItem?.unit || stockItem?.unit}</span>
+                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">Tồn hiện tại: {quantityFormat.format(stockItem?.quantity ?? 0)} {displayUnit}</span>
                       </TableCell>
-                      <TableCell className="px-5 py-3.5 text-right tabular-nums text-emerald-700 dark:text-emerald-300">{quantityFormat.format(inQty)} {item.unit || item.inventoryItem?.unit || stockItem?.unit}</TableCell>
-                      <TableCell className="px-5 py-3.5 text-right tabular-nums text-amber-700 dark:text-amber-300">{quantityFormat.format(outQty)} {item.unit || item.inventoryItem?.unit || stockItem?.unit}</TableCell>
+                      <TableCell className="px-5 py-3.5 text-right tabular-nums text-emerald-700 dark:text-emerald-300">{quantityFormat.format(inQty)} {displayUnit}</TableCell>
+                      <TableCell className="px-5 py-3.5 text-right tabular-nums text-amber-700 dark:text-amber-300">{quantityFormat.format(outQty)} {displayUnit}</TableCell>
                       <TableCell className="px-5 py-3.5 text-right font-semibold tabular-nums text-gray-800 dark:text-white/90">{formatCurrency(cost)}</TableCell>
                     </TableRow>
                   );
