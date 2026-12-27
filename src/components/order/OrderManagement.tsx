@@ -9,7 +9,7 @@ import { Order, OrderReceipt, OrderStatus } from "@/type/interface";
 
 type StatusFilter = "ALL" | OrderStatus;
 type DateFilter = "today" | "7days" | "month";
-type UpdatableOrderStatus = Extract<OrderStatus, "PROCESSING" | "COMPLETED" | "CANCELLED">;
+type UpdatableOrderStatus = Extract<OrderStatus, "CONFIRMED" | "PROCESSING" | "COMPLETED" | "CANCELLED">;
 
 const toOrderPeriod = (filter: DateFilter): OrderPeriod =>
   filter === "7days" ? "week" : filter;
@@ -31,7 +31,7 @@ const statusStyles: Record<OrderStatus, string> = {
 };
 
 const nextStatusByCurrent: Partial<Record<OrderStatus, UpdatableOrderStatus>> = {
-  PENDING: "PROCESSING",
+  PENDING: "CONFIRMED",
   CONFIRMED: "PROCESSING",
   PROCESSING: "COMPLETED",
 };
