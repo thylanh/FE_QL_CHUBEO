@@ -305,11 +305,7 @@ export interface UpdatePayrollInput {
     note?: string;
 }
 
-// Menu and Inventory interfaces
-export interface MenuIngredient {
-  ingredient_id: string;
-  amount: number;
-}
+// Menu interfaces
 export interface MenuItem {
     id: string;
     name: string;
@@ -318,8 +314,6 @@ export interface MenuItem {
     category: string | null;
     description: string | null;
     image: string | null;
-    menu_item_ingredients: MenuIngredient[];
-    ingredients?: MenuIngredient[];
     active: boolean;
 }
 
@@ -436,18 +430,12 @@ export interface CreateInventoryStockOutInput {
 // Order interfaces
 export type OrderStatus =
   'PENDING' | 'CONFIRMED' | 'PROCESSING' | 'COMPLETED' | 'CANCELLED';
-export interface OrderIngredient {
-  ingredientId: string;
-  name: string;
-  amount: number;
-}
 export interface OrderItem {
   menuItemId: string;
   name: string;
   price: number;
   quantity: number;
   total: number;
-  ingredients: OrderIngredient[];
 }
 export interface OrderReceipt {
   paperWidthMm: 80;
@@ -499,7 +487,6 @@ export interface Order {
   serviceFee: number;
   total: number;
   status: OrderStatus;
-  inventoryDeducted: boolean;
   createdBy: string;
   createdAt: string;
   completedAt?: string;
@@ -512,7 +499,6 @@ export interface CreateOrderInput {
   lines: Array<{
     menuItemId: string;
     quantity: number;
-    ingredients: OrderIngredient[];
   }>;
   customerCount: number;
   note?: string;

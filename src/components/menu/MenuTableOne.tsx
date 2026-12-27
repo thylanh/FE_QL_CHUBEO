@@ -23,7 +23,7 @@ import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useAuth } from "@/context/AuthContext";
 import { useBranch } from "@/context/BranchContext";
 import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
-import { InventoryItem, MenuIngredient, MenuItem } from "@/type/interface";
+import { MenuItem } from "@/type/interface";
 
 const DEFAULT_DISH_IMAGE =
   "https://res.cloudinary.com/dvh3kt3uv/image/upload/v1777954448/SHE07687_eqjuys.png";
@@ -34,18 +34,6 @@ export default function BasicTableOne() {
   const { currentBranchId } = useBranch();
   const canManageMenu = user?.role === "ADMIN" || user?.role === "MANAGER";
   const { isOpen, openModal, closeModal } = useModal();
-
-  const normalizeMenuIngredients = (item: {
-    menu_item_ingredients?: MenuIngredient[];
-    ingredients?: MenuIngredient[] | Record<string, number>;
-  }): MenuIngredient[] => {
-    if (item.menu_item_ingredients?.length) return item.menu_item_ingredients;
-    if (Array.isArray(item.ingredients)) return item.ingredients;
-    return Object.entries(item.ingredients || {}).map(([ingredientId, quantity]) => ({
-      ingredient_id: ingredientId,
-      amount: Number(quantity),
-    }));
-  };
 
   // Form State
   const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
@@ -59,9 +47,6 @@ export default function BasicTableOne() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [inventory, setInventory] = useState<InventoryItem[]>([]);
-  const [selectedIngredients, setSelectedIngredients] = useState<Record<string, number>>({});
-  const [inventoryLoading, setInventoryLoading] = useState(true);
 
   // List & Filter State
   const [menu, setMenu] = useState<MenuItem[]>([]);
@@ -73,7 +58,7 @@ export default function BasicTableOne() {
 
   const itemsPerPage = 9;
 
-  // Load Menu & Inventory independently so menu renders without waiting for inventory
+  // Load Menu
   useEffect(() => {
     let isMounted = true;
     const mapMenu = (items: MenuItem[]) =>
@@ -81,7 +66,6 @@ export default function BasicTableOne() {
         ...item,
         id: String(item.id),
         active: item.active !== false,
-        menu_item_ingredients: normalizeMenuIngredients(item),
       }));
 
     const loadMenu = async () => {
@@ -104,25 +88,7 @@ export default function BasicTableOne() {
       setIsLoading(false);
     };
 
-    const loadInventory = async () => {
-      const cachedInventory = apiClient.getCached<InventoryItem[]>(
-        withBranchQuery(API_ENDPOINTS.INVENTORY.LIST, currentBranchId)
-      );
-      if (cachedInventory) {
-        setInventory(cachedInventory);
-        setInventoryLoading(false);
-      }
-
-      const inventoryResponse = await apiClient.inventory.getInventory(currentBranchId);
-      if (!isMounted) return;
-      if (inventoryResponse.success && inventoryResponse.data) {
-        setInventory(inventoryResponse.data);
-      }
-      setInventoryLoading(false);
-    };
-
     void loadMenu();
-    void loadInventory();
 
     return () => {
       isMounted = false;
@@ -169,7 +135,6 @@ export default function BasicTableOne() {
     setDishActive(true);
     setImagePreview(null);
     setSelectedImageFile(null);
-    setSelectedIngredients({});
     setFormError(null);
     openModal();
   };
@@ -184,9 +149,6 @@ export default function BasicTableOne() {
     setDishActive(item.active);
     setImagePreview(item.image || null);
     setSelectedImageFile(null);
-    setSelectedIngredients(Object.fromEntries(
-      item.menu_item_ingredients.map((ingredient) => [ingredient.ingredient_id, ingredient.amount])
-    ));
     setFormError(null);
     openModal();
   };
@@ -215,10 +177,6 @@ export default function BasicTableOne() {
         return;
       }
     }
-    const menuItemIngredients: MenuIngredient[] = Object.entries(selectedIngredients)
-      .filter(([, quantity]) => Number(quantity) > 0)
-      .map(([ingredient_id, amount]) => ({ ingredient_id, amount: Number(amount) }));
-
     if (editingItem) {
       // Chỉnh sửa món đã có
       const updated = await apiClient.menu.updateMenuItem(editingItem.id, {
@@ -228,7 +186,6 @@ export default function BasicTableOne() {
         price: rawNumeric,
         image: imageUrl,
         active: dishActive,
-        ingredients: menuItemIngredients,
       });
       if (updated.success) {
         setMenu((prev) =>
@@ -242,7 +199,6 @@ export default function BasicTableOne() {
                 price: rawNumeric,
                 image: imageUrl,
                 active: dishActive,
-                menu_item_ingredients: menuItemIngredients,
               }
               : item
           )
@@ -261,7 +217,6 @@ export default function BasicTableOne() {
         price: rawNumeric,
         image: imageUrl,
         active: dishActive,
-        ingredients: menuItemIngredients,
       });
 
       if (newDish.success && newDish.data) {
@@ -274,7 +229,6 @@ export default function BasicTableOne() {
           image: newDish.data.image || imageUrl,
           created_at: newDish.data.created_at || new Date().toISOString(),
           active: newDish.data.active !== false,
-          menu_item_ingredients: normalizeMenuIngredients(newDish.data),
         };
 
         setMenu((prev) => [newItem, ...prev]);
@@ -340,7 +294,7 @@ export default function BasicTableOne() {
 
   return (
     <div className="space-y-4">
-      <ActiveBranchBanner scopeLabel="Thực đơn & định mức chi nhánh" />
+      <ActiveBranchBanner scopeLabel="Thực đơn chi nhánh" />
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-xl dark:bg-amber-500 dark:text-gray-950 transition-all animate-bounce">
@@ -739,83 +693,16 @@ export default function BasicTableOne() {
                 />
               </div>
 
-              <div className="sm:col-span-2">
-                <div className="mb-2 flex items-center justify-between">
-                  <Label>Nguyên liệu và định lượng</Label>
-                  <span className="text-xs text-gray-500 dark:text-gray-400">Cho 1 phần món</span>
-                </div>
-                {inventoryLoading ? (
-                  <p className="rounded-lg border border-dashed border-gray-300 p-3 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                    Đang tải danh sách nguyên liệu...
-                  </p>
-                ) : inventory.length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-gray-300 p-3 text-sm text-gray-500 dark:border-gray-700 dark:text-gray-400">
-                    Chưa có nguyên liệu trong kho.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {Object.keys(selectedIngredients).length > 0 && (
-                      <div className="rounded-lg bg-amber-50 px-3 py-2.5 dark:bg-amber-500/10">
-                        <p className="mb-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                          Đang sử dụng {Object.keys(selectedIngredients).length} nguyên liệu
-                        </p>
-                        <div className="flex flex-wrap gap-x-3 gap-y-1">
-                          {Object.entries(selectedIngredients).map(([ingredientId, quantity]) => {
-                            const ingredient = inventory.find((item) => item.id === ingredientId);
-                            return (
-                              <span key={ingredientId} className="text-xs text-amber-700 dark:text-amber-200">
-                                {ingredient?.name || ingredientId}: <strong>{quantity} {ingredient?.unit || ""}</strong>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-                      {inventory.map((ingredient) => {
-                        const isSelected = Object.prototype.hasOwnProperty.call(selectedIngredients, ingredient.id);
-                        return (
-                          <div key={ingredient.id} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-white/[0.03]">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={(event) => {
-                                setSelectedIngredients((current) => {
-                                  const next = { ...current };
-                                  if (event.target.checked) next[ingredient.id] = 1;
-                                  else delete next[ingredient.id];
-                                  return next;
-                                });
-                              }}
-                              className="h-4 w-4 rounded border-gray-300 text-amber-500 focus:ring-amber-500"
-                            />
-                            <span className="min-w-0 flex-1 text-sm text-gray-700 dark:text-gray-300">
-                              {ingredient.name}
-                              <span className="ml-1 text-xs text-gray-400">(tồn {ingredient.quantity} {ingredient.unit})</span>
-                            </span>
-                            {isSelected && (
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  step="1"
-                                  value={selectedIngredients[ingredient.id]}
-                                  onChange={(event) => {
-                                    const quantity = Number(event.target.value);
-                                    setSelectedIngredients((current) => ({ ...current, [ingredient.id]: quantity }));
-                                  }}
-                                  className="h-9 w-20 rounded-lg border border-gray-300 bg-transparent px-2 text-right text-sm text-gray-800 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
-                                  aria-label={`Định lượng ${ingredient.name}`}
-                                />
-                                <span className="w-10 text-xs text-gray-500">{ingredient.unit}</span>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+              <div>
+                <Label>Trạng thái món</Label>
+                <select
+                  value={dishActive ? "true" : "false"}
+                  onChange={(e) => setDishActive(e.target.value === "true")}
+                  className="h-11 w-full rounded-lg border border-gray-300 bg-transparent px-4 text-sm text-gray-800 outline-none focus:border-brand-300 focus:ring-3 focus:ring-brand-500/10 dark:border-gray-700 dark:bg-gray-900 dark:text-white/90"
+                >
+                  <option value="true">Còn món</option>
+                  <option value="false">Hết món</option>
+                </select>
               </div>
             </div>
 

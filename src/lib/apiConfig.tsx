@@ -1774,7 +1774,6 @@ export const apiClient = {
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.TRANSACTIONS);
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.SUMMARY);
-                invalidateCacheByPrefix(API_ENDPOINTS.MENU.LIST);
             }
             return response;
         },
@@ -1788,7 +1787,6 @@ export const apiClient = {
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.TRANSACTIONS);
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.SUMMARY);
-                invalidateCacheByPrefix(API_ENDPOINTS.MENU.LIST);
             }
             return response;
         },
@@ -2263,8 +2261,6 @@ export const apiClient = {
             });
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.ORDERS.LIST);
-                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
-                invalidateCacheByPrefix(API_ENDPOINTS.MENU.LIST);
             }
             return response;
         },
@@ -2276,8 +2272,6 @@ export const apiClient = {
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.ORDERS.LIST);
                 if (status === "COMPLETED" || status === "CANCELLED") {
-                    invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
-                    invalidateCacheByPrefix(API_ENDPOINTS.MENU.LIST);
                     invalidateCacheByPrefix(API_ENDPOINTS.CASHBOOK.LIST);
                     invalidateCacheByPrefix("/api/reports");
                 }

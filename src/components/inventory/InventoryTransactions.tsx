@@ -224,7 +224,11 @@ export default function InventoryTransactions() {
     const defaultItem = item ?? inventory[0];
     setActionType(selectedAction);
     setSelectedItemId(defaultItem?.id ?? "");
-    setInputUnit(defaultItem?.purchaseUnit || defaultItem?.unit || "");
+    setInputUnit(
+      selectedAction === "OUT"
+        ? (defaultItem?.unit || "")
+        : (defaultItem?.purchaseUnit || defaultItem?.unit || "")
+    );
     setQuantity("");
     setUnitCost("");
     setTotalCost("");
@@ -237,7 +241,11 @@ export default function InventoryTransactions() {
   const handleItemChange = (id: string) => {
     const item = inventory.find((candidate) => candidate.id === id);
     setSelectedItemId(id);
-    setInputUnit(item?.purchaseUnit || item?.unit || "");
+    setInputUnit(
+      actionType === "OUT"
+        ? (item?.unit || "")
+        : (item?.purchaseUnit || item?.unit || "")
+    );
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -424,10 +432,14 @@ export default function InventoryTransactions() {
             <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Số lượng
               <input required type="number" min="0.001" step="any" value={quantity} onChange={(event) => setQuantity(event.target.value)} placeholder="Nhập số lượng" className={inputClassName} />
             </label>
-            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Đơn vị nhập / xuất
-              <input required readOnly type="text" value={inputUnit} placeholder={selectedItem?.purchaseUnit || selectedItem?.unit || "Đơn vị"} className={`${inputClassName} cursor-not-allowed bg-gray-50 dark:bg-gray-800`} />
-              {selectedItem?.purchaseUnit && selectedItem.purchaseUnit !== selectedItem.unit && (
-                <span className="mt-1 block text-xs text-gray-400">Đơn vị tồn kho: {selectedItem.unit}</span>
+            <label className="text-sm font-medium text-gray-700 dark:text-gray-300">Đơn vị {actionType === "IN" ? "nhập" : "xuất"}
+              {selectedItem?.purchaseUnit && selectedItem.purchaseUnit !== selectedItem.unit ? (
+                <select value={inputUnit} onChange={(event) => setInputUnit(event.target.value)} className={inputClassName}>
+                  <option value={selectedItem.unit}>{selectedItem.unit} (đơn vị tồn kho)</option>
+                  <option value={selectedItem.purchaseUnit}>{selectedItem.purchaseUnit} (1 {selectedItem.purchaseUnit} = {selectedItem.conversionRate ?? 1} {selectedItem.unit})</option>
+                </select>
+              ) : (
+                <input required readOnly type="text" value={inputUnit} placeholder={selectedItem?.unit || "Đơn vị"} className={`${inputClassName} cursor-not-allowed bg-gray-50 dark:bg-gray-800`} />
               )}
             </label>
             {actionType === "IN" && (
