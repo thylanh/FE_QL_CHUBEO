@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useBranch } from "@/context/BranchContext";
 import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
+import InventoryAiImportModal from "@/components/inventory/InventoryAiImportModal";
 import type {
   InventoryItem,
   InventoryTransaction,
@@ -90,6 +91,8 @@ export default function InventoryTransactions() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [aiSuccessBanner, setAiSuccessBanner] = useState<string | null>(null);
   const [actionType, setActionType] = useState<"IN" | "OUT">("IN");
   const [selectedItemId, setSelectedItemId] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -344,6 +347,12 @@ export default function InventoryTransactions() {
   return (
     <div className="space-y-6">
       <ActiveBranchBanner scopeLabel="Lịch sử xuất nhập kho" />
+      {aiSuccessBanner && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+          <span>✨ {aiSuccessBanner}</span>
+          <button type="button" onClick={() => setAiSuccessBanner(null)} className="text-xs font-semibold underline">Ẩn</button>
+        </div>
+      )}
       {error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
           <span>{error}</span>
@@ -404,6 +413,16 @@ export default function InventoryTransactions() {
             <p className="mt-2 text-sm text-emerald-50/80">Theo dõi biến động kho và ghi nhận các lần nhập, xuất hàng.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAiSuccessBanner(null);
+                setIsAiModalOpen(true);
+              }}
+              className="inline-flex h-11 items-center gap-2 rounded-xl bg-amber-400 px-4 text-sm font-bold text-slate-950 shadow-sm transition hover:bg-amber-300"
+            >
+              <span aria-hidden="true">✨</span> AI đọc ảnh / tin nhắn
+            </button>
             <button type="button" onClick={() => openActionForm("IN")} disabled={!inventory.length} className="inline-flex h-11 items-center gap-2 rounded-xl bg-white px-4 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-50 disabled:opacity-50">
               <span aria-hidden="true" className="text-lg">↓</span> Nhập kho
             </button>
@@ -413,6 +432,17 @@ export default function InventoryTransactions() {
           </div>
         </div>
       </section>
+
+      <InventoryAiImportModal
+        isOpen={isAiModalOpen}
+        onClose={() => setIsAiModalOpen(false)}
+        inventory={inventory}
+        branchId={currentBranchId}
+        onSuccess={(message) => {
+          setAiSuccessBanner(message);
+          setReloadKey((key) => key + 1);
+        }}
+      />
 
       {isFormOpen && (
         <form onSubmit={handleSubmit} className="overflow-hidden rounded-2xl border border-emerald-200 bg-white shadow-xs dark:border-emerald-500/20 dark:bg-white/[0.03]">

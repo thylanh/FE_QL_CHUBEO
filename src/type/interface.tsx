@@ -427,6 +427,36 @@ export interface CreateInventoryStockOutInput {
     note?: string;
 }
 
+export interface BatchInventoryMovementItemInput {
+    inventoryItemId?: string;
+    createIfMissing?: {
+        name: string;
+        unit: string;
+        minQuantity?: number;
+        costPrice?: number;
+    };
+    type: "IN" | "OUT";
+    quantity: number;
+    inputUnit?: string;
+    unitCost?: number;
+    totalCost?: number;
+    referenceId?: string;
+    note?: string;
+}
+
+export interface BatchInventoryMovementInput {
+    branchId?: string;
+    referenceId?: string;
+    note?: string;
+    items: BatchInventoryMovementItemInput[];
+}
+
+export interface BatchInventoryMovementResponse {
+    branchId?: string;
+    processedCount: number;
+    createdItemsCount: number;
+}
+
 // Order interfaces
 export type OrderStatus =
   'PENDING' | 'CONFIRMED' | 'PROCESSING' | 'COMPLETED' | 'CANCELLED';

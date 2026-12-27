@@ -453,7 +453,7 @@ export default function InventoryTable() {
               Đơn vị
               <select required value={newItem.unit} onChange={(event) => setNewItem((item) => ({ ...item, unit: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Chọn đơn vị</option>
-                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
+                {["kg", "g", "lít", "ml", "bịch", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>
@@ -462,7 +462,7 @@ export default function InventoryTable() {
               Đơn vị mua (nếu có)
               <select value={newItem.purchaseUnit} onChange={(event) => setNewItem((item) => ({ ...item, purchaseUnit: event.target.value, conversionRate: event.target.value ? item.conversionRate : "" }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Không dùng</option>
-                {["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
+                {["kg", "g", "lít", "ml", "bịch", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng"].map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>
@@ -508,7 +508,7 @@ export default function InventoryTable() {
               Đơn vị kho
               <select required value={editItem.unit} onChange={(event) => setEditItem((item) => ({ ...item, unit: event.target.value }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Chọn đơn vị</option>
-                {Array.from(new Set(["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.unit].filter(Boolean))).map((unit) => (
+                {Array.from(new Set(["kg", "g", "lít", "ml", "bịch", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.unit].filter(Boolean))).map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>
@@ -517,7 +517,7 @@ export default function InventoryTable() {
               Đơn vị mua (nếu có)
               <select value={editItem.purchaseUnit} onChange={(event) => setEditItem((item) => ({ ...item, purchaseUnit: event.target.value, conversionRate: event.target.value ? item.conversionRate : "" }))} className="h-11 w-full rounded-lg border border-gray-300 bg-white px-3 text-sm dark:border-gray-700 dark:bg-gray-900 dark:text-white">
                 <option value="">Không dùng</option>
-                {Array.from(new Set(["kg", "g", "lít", "ml", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.purchaseUnit].filter(Boolean))).map((unit) => (
+                {Array.from(new Set(["kg", "g", "lít", "ml", "bịch", "cái", "bó", "chai", "gói", "hộp", "thùng", "miếng", editItem.purchaseUnit].filter(Boolean))).map((unit) => (
                   <option key={unit} value={unit}>{unit}</option>
                 ))}
               </select>

@@ -1,4 +1,6 @@
-import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, OrderStatus, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, OrderStatus, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, BatchInventoryMovementInput, BatchInventoryMovementResponse, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import type { AiParseInventoryResult } from "@/lib/inventoryAiParser";
+import { removeDiacritics } from "@/lib/inventoryAiParser";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -31,6 +33,8 @@ export const API_ENDPOINTS = {
         ITEM_BY_ID: (id: string) => `/api/inventory/${id}`,
         STOCK_IN: (id: string) => `/api/inventory/${id}/stock-in`,
         STOCK_OUT: (id: string) => `/api/inventory/${id}/stock-out`,
+        AI_PARSE: "/api/inventory/ai-parse",
+        BATCH_TRANSACTIONS: "/api/inventory/batch-transactions",
         TRANSACTIONS: "/api/inventory/transactions",
         TRANSACTION_SUMMARY: "/api/inventory/transactions/summary",
         SUMMARY: "/api/inventory/summary",
@@ -758,8 +762,9 @@ async function fetchWithAuth<T>(
     const requestPromise = (async (): Promise<ApiResponse<T>> => {
         const token = authStorage.getToken();
         const currentUser = authStorage.getUser();
+        const isFormDataBody = typeof FormData !== "undefined" && options.body instanceof FormData;
         const headers: Record<string, string> = {
-            ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+            ...(options.body !== undefined && !isFormDataBody ? { "Content-Type": "application/json" } : {}),
             ...(options.headers as Record<string, string>),
         };
         if (token) {
@@ -1788,6 +1793,157 @@ export const apiClient = {
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.TRANSACTIONS);
                 invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.SUMMARY);
             }
+            return response;
+        },
+        async aiParse(options: { file?: File; text?: string; geminiApiKey?: string; branchId?: string }) {
+            const formData = new FormData();
+            if (options.file) formData.append("file", options.file);
+            if (options.text) formData.append("text", options.text);
+            if (options.geminiApiKey) formData.append("geminiApiKey", options.geminiApiKey);
+            return fetchWithAuth<AiParseInventoryResult>(
+                withBranchQuery(API_ENDPOINTS.INVENTORY.AI_PARSE, options.branchId),
+                {
+                    method: "POST",
+                    body: formData,
+                }
+            );
+        },
+        async batchTransactions(data: BatchInventoryMovementInput, branchId?: string): Promise<ApiResponse<BatchInventoryMovementResponse>> {
+            const response = await fetchWithAuth<BatchInventoryMovementResponse>(
+                withBranchQuery(API_ENDPOINTS.INVENTORY.BATCH_TRANSACTIONS, branchId),
+                {
+                    method: "POST",
+                    body: JSON.stringify({
+                        ...(data.referenceId ? { referenceId: data.referenceId } : {}),
+                        ...(data.note ? { note: data.note } : {}),
+                        items: data.items,
+                    }),
+                }
+            );
+
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.TRANSACTIONS);
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.SUMMARY);
+                return response;
+            }
+
+            // Fallback when remote server hasn't deployed /batch-transactions yet (404)
+            if (response.status === 404) {
+                const invRes = await apiClient.inventory.getInventory(branchId);
+                const knownByKey = new Map<string, InventoryItem>();
+                for (const item of invRes.data ?? []) {
+                    knownByKey.set(removeDiacritics(item.name), item);
+                }
+
+                let createdItemsCount = 0;
+                const resolved: Array<{
+                    inventoryItemId: string;
+                    type: "IN" | "OUT";
+                    quantity: number;
+                    inputUnit?: string;
+                    unitCost?: number;
+                    totalCost?: number;
+                    referenceId?: string;
+                    note?: string;
+                }> = [];
+
+                for (const entry of data.items) {
+                    let targetId = entry.inventoryItemId?.trim() || "";
+                    if (!targetId && entry.createIfMissing) {
+                        const key = removeDiacritics(entry.createIfMissing.name);
+                        const found = knownByKey.get(key);
+                        if (found) {
+                            targetId = found.id;
+                        } else {
+                            const created = await apiClient.inventory.createInventoryItem({
+                                ...(branchId ? { branchId } : {}),
+                                name: entry.createIfMissing.name.trim(),
+                                unit: entry.createIfMissing.unit.trim() || "kg",
+                                purchaseUnit: entry.createIfMissing.unit.trim() || "kg",
+                                conversionRate: 1,
+                                quantity: 0,
+                                minQuantity: entry.createIfMissing.minQuantity ?? 0,
+                                costPrice: entry.createIfMissing.costPrice ?? 0,
+                            });
+                            if (!created.success || !created.data) {
+                                return {
+                                    success: false,
+                                    error: created.error || `Không thể tạo nguyên liệu "${entry.createIfMissing.name}".`,
+                                };
+                            }
+                            knownByKey.set(key, created.data);
+                            targetId = created.data.id;
+                            createdItemsCount += 1;
+                        }
+                    }
+
+                    if (!targetId) {
+                        return {
+                            success: false,
+                            error: "Thiếu nguyên liệu cho dòng giao dịch.",
+                        };
+                    }
+
+                    resolved.push({
+                        inventoryItemId: targetId,
+                        type: entry.type,
+                        quantity: entry.quantity,
+                        inputUnit: entry.inputUnit,
+                        unitCost: entry.unitCost,
+                        totalCost: entry.totalCost,
+                        referenceId: entry.referenceId || data.referenceId,
+                        note: entry.note || data.note,
+                    });
+                }
+
+                const ordered = [
+                    ...resolved.filter((item) => item.type === "IN"),
+                    ...resolved.filter((item) => item.type === "OUT"),
+                ];
+
+                let processedCount = 0;
+                for (const op of ordered) {
+                    const stepRes = op.type === "IN"
+                        ? await apiClient.inventory.stockIn(op.inventoryItemId, {
+                            ...(branchId ? { branchId } : {}),
+                            quantity: op.quantity,
+                            ...(op.inputUnit ? { inputUnit: op.inputUnit } : {}),
+                            ...(op.unitCost !== undefined ? { unitCost: op.unitCost } : {}),
+                            ...(op.totalCost !== undefined ? { totalCost: op.totalCost } : {}),
+                            ...(op.referenceId ? { referenceId: op.referenceId } : {}),
+                            ...(op.note ? { note: op.note } : {}),
+                        })
+                        : await apiClient.inventory.stockOut(op.inventoryItemId, {
+                            ...(branchId ? { branchId } : {}),
+                            quantity: op.quantity,
+                            ...(op.inputUnit ? { inputUnit: op.inputUnit } : {}),
+                            ...(op.referenceId ? { referenceId: op.referenceId } : {}),
+                            ...(op.note ? { note: op.note } : {}),
+                        });
+
+                    if (!stepRes.success) {
+                        return {
+                            success: false,
+                            error: stepRes.error || `Đã xử lý ${processedCount}/${ordered.length} dòng trước khi gặp lỗi.`,
+                        };
+                    }
+                    processedCount += 1;
+                }
+
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.TRANSACTIONS);
+                invalidateCacheByPrefix(API_ENDPOINTS.INVENTORY.SUMMARY);
+                return {
+                    success: true,
+                    data: {
+                        branchId,
+                        processedCount,
+                        createdItemsCount,
+                    },
+                };
+            }
+
             return response;
         },
     },
