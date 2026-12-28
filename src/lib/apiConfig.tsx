@@ -1,6 +1,7 @@
 import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, OrderStatus, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, BatchInventoryMovementInput, BatchInventoryMovementResponse, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 import type { AiParseInventoryResult } from "@/lib/inventoryAiParser";
 import { removeDiacritics } from "@/lib/inventoryAiParser";
+import type { AiParseCashbookResult } from "@/lib/cashbookAiParser";
 
 export type OrderPeriod = "today" | "week" | "month";
 
@@ -181,6 +182,8 @@ export const API_ENDPOINTS = {
     CASHBOOK: {
         LIST: "/api/cashbook",
         CREATE: "/api/cashbook",
+        AI_PARSE: "/api/cashbook/ai-parse",
+        BATCH: "/api/cashbook/batch",
     },
     BRANCHES: {
         LIST: "/api/branches",
@@ -2453,13 +2456,79 @@ export const apiClient = {
         },
         async createEntry(data: CreateCashbookEntryInput) {
             const payload = withBranchBody(data as CreateCashbookEntryInput & Record<string, unknown>);
-            const response = await fetchWithAuth<CashbookEntry>(API_ENDPOINTS.CASHBOOK.CREATE, {
-                method: "POST",
-                body: JSON.stringify(payload),
-            });
+            const response = await fetchWithAuth<CashbookEntry>(
+                withBranchQuery(API_ENDPOINTS.CASHBOOK.CREATE, data.branchId),
+                {
+                    method: "POST",
+                    body: JSON.stringify(payload),
+                }
+            );
             if (response.success) {
                 invalidateCacheByPrefix(API_ENDPOINTS.CASHBOOK.LIST);
+                invalidateCacheByPrefix("/api/reports");
             }
+            return response;
+        },
+        async aiParse(options: { file?: File; text?: string; geminiApiKey?: string; branchId?: string }) {
+            const formData = new FormData();
+            if (options.file) formData.append("file", options.file);
+            if (options.text) formData.append("text", options.text);
+            if (options.geminiApiKey) formData.append("geminiApiKey", options.geminiApiKey);
+            return fetchWithAuth<AiParseCashbookResult>(
+                withBranchQuery(API_ENDPOINTS.CASHBOOK.AI_PARSE, options.branchId),
+                {
+                    method: "POST",
+                    body: formData,
+                }
+            );
+        },
+        async createBatchEntries(
+            items: CreateCashbookEntryInput[],
+            branchId?: string
+        ): Promise<ApiResponse<{ createdCount: number; entries: CashbookEntry[] }>> {
+            const response = await fetchWithAuth<{ createdCount: number; entries: CashbookEntry[] }>(
+                withBranchQuery(API_ENDPOINTS.CASHBOOK.BATCH, branchId),
+                {
+                    method: "POST",
+                    body: JSON.stringify({ items }),
+                }
+            );
+
+            if (response.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.CASHBOOK.LIST);
+                invalidateCacheByPrefix("/api/reports");
+                return response;
+            }
+
+            // Fallback when remote backend hasn't deployed /api/cashbook/batch yet (404)
+            if (response.status === 404) {
+                const createdEntries: CashbookEntry[] = [];
+                for (const item of items) {
+                    const singleRes = await apiClient.cashbook.createEntry({
+                        ...item,
+                        ...(branchId ? { branchId } : {}),
+                    });
+                    if (!singleRes.success || !singleRes.data) {
+                        return {
+                            success: false,
+                            error:
+                                singleRes.error ||
+                                `Đã lưu ${createdEntries.length}/${items.length} khoản trước khi gặp lỗi.`,
+                        };
+                    }
+                    createdEntries.push(singleRes.data);
+                }
+                invalidateCacheByPrefix(API_ENDPOINTS.CASHBOOK.LIST);
+                invalidateCacheByPrefix("/api/reports");
+                return {
+                    success: true,
+                    data: {
+                        createdCount: createdEntries.length,
+                        entries: createdEntries,
+                    },
+                };
+            }
+
             return response;
         },
     },

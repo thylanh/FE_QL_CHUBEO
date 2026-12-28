@@ -5,6 +5,7 @@ import { useAuth } from "@/context/AuthContext";
 import { apiClient, API_ENDPOINTS, withBranchQuery } from "@/lib/apiConfig";
 import { useBranch } from "@/context/BranchContext";
 import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
+import CashbookAiModal from "@/components/cashbook/CashbookAiModal";
 import {
   CashbookCategory,
   CashbookEntry,
@@ -60,6 +61,8 @@ export default function CashbookManagement() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
+  const [aiSuccessBanner, setAiSuccessBanner] = useState<string | null>(null);
   const [formType, setFormType] = useState<CashbookType>("EXPENSE");
   const [category, setCategory] = useState<CashbookCategory>("MISC_PURCHASE");
   const [amount, setAmount] = useState("");
@@ -274,6 +277,12 @@ export default function CashbookManagement() {
   return (
     <div className="space-y-6">
       <ActiveBranchBanner scopeLabel="Sổ thu chi" />
+      {aiSuccessBanner && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+          <span>✨ {aiSuccessBanner}</span>
+          <button type="button" onClick={() => setAiSuccessBanner(null)} className="text-xs font-semibold underline">Ẩn</button>
+        </div>
+      )}
       <div className="grid gap-4 sm:grid-cols-3 lg:grid-cols-3 xl:grid-cols-3">
         {[
           {
@@ -391,18 +400,48 @@ export default function CashbookManagement() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => { setFormError(null); setIsFormOpen((open) => !open); }}
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm font-semibold text-orange-700 shadow-sm transition hover:bg-orange-50 focus:outline-none focus:ring-4 focus:ring-white/30"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-4 w-4">
-              <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-            {isFormOpen ? "Đóng biểu mẫu" : "Ghi khoản mới"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAiSuccessBanner(null);
+                setIsAiModalOpen(true);
+              }}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-slate-950 px-4 text-sm font-bold text-amber-300 shadow-sm transition hover:bg-slate-900 focus:outline-none focus:ring-4 focus:ring-white/30"
+            >
+              <span aria-hidden="true">✨</span>
+              AI đọc ảnh / biên lai
+            </button>
+            <button
+              type="button"
+              onClick={() => { setFormError(null); setIsFormOpen((open) => !open); }}
+              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 text-sm font-semibold text-orange-700 shadow-sm transition hover:bg-orange-50 focus:outline-none focus:ring-4 focus:ring-white/30"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-4 w-4">
+                <path d="M12 5v14M5 12h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              </svg>
+              {isFormOpen ? "Đóng biểu mẫu" : "Ghi khoản mới"}
+            </button>
+          </div>
         </div>
       </section>
+
+      <CashbookAiModal
+        isOpen={isAiModalOpen}
+        onClose={() => setIsAiModalOpen(false)}
+        branchId={currentBranchId}
+        onSuccess={({ message, occurredDates }) => {
+          setAiSuccessBanner(message);
+          if (occurredDates.length > 0) {
+            const sorted = [...occurredDates].sort();
+            const minDate = sorted[0];
+            const maxDate = sorted[sorted.length - 1];
+            if (from && minDate < from) setFrom(minDate);
+            if (to && maxDate > to) setTo(maxDate);
+          }
+          setReloadKey((key) => key + 1);
+        }}
+      />
 
 
       {isFormOpen && (
