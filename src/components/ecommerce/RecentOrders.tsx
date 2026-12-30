@@ -116,8 +116,15 @@ export default function RecentOrders({ orders, isLoading = false, error = null }
               <TableRow key={order.id} className="hover:bg-gray-50/50 dark:hover:bg-white/[0.01]">
                 <TableCell className="py-3.5">
                   <div className="flex flex-col">
-                    <span className="font-bold text-amber-600 dark:text-amber-400 text-theme-sm">
-                      #{order.code.toUpperCase()}
+                    <span className="inline-flex flex-wrap items-center gap-1.5 font-bold text-amber-600 dark:text-amber-400 text-theme-sm">
+                      <span>#{order.code.toUpperCase()}</span>
+                      {(order.code?.toUpperCase().startsWith("GF-") ||
+                        order.createdBy?.toLowerCase() === "grabfood" ||
+                        order.table?.toLowerCase().includes("grabfood")) && (
+                        <span className="rounded-full bg-[#00B14F]/15 px-2 py-0.5 text-[10px] font-bold text-[#00B14F] dark:text-emerald-300">
+                          🛵 GrabFood
+                        </span>
+                      )}
                     </span>
                     <span className="text-gray-800 font-medium text-theme-xs dark:text-white/90">
                       {order.orderType === "Tại quán" ? order.table : order.orderType}

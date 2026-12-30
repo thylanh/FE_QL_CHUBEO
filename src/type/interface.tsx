@@ -535,6 +535,61 @@ export interface CreateOrderInput {
   serviceFee: number;
 }
 
+export type GrabFoodDefaultStatus = "CONFIRMED" | "PENDING";
+
+export interface GrabFoodConfig {
+  branchId: string;
+  enabled: boolean;
+  merchantId: string | null;
+  clientId: string | null;
+  hasClientSecret: boolean;
+  webhookToken: string;
+  defaultStatus: GrabFoodDefaultStatus;
+  autoSyncMenu: boolean;
+  totalSyncedOrders: number;
+  lastOrderAt: string | null;
+  updatedAt: string;
+}
+
+export interface UpdateGrabFoodConfigInput {
+  enabled?: boolean;
+  merchantId?: string | null;
+  clientId?: string | null;
+  clientSecret?: string | null;
+  defaultStatus?: GrabFoodDefaultStatus;
+  autoSyncMenu?: boolean;
+}
+
+export interface GrabFoodWebhookLogItem {
+  id: string;
+  branchId: string;
+  externalOrderId: string;
+  orderId: string | null;
+  orderCode: string | null;
+  source: string;
+  status: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface SimulateGrabOrderInput {
+  customerName?: string;
+  note?: string;
+  rawNotificationText?: string;
+  items?: Array<{
+    name: string;
+    quantity: number;
+    price?: number;
+  }>;
+}
+
+export interface GrabFoodWebhookResponse {
+  status: "CREATED" | "UPDATED" | "DUPLICATE" | "IGNORED";
+  duplicate: boolean;
+  order?: Order;
+  message?: string;
+}
+
 export type CashbookType = "INCOME" | "EXPENSE";
 export type CashbookCategory = "MISC_PURCHASE" | "SCRAP_SALE" | "OTHER";
 

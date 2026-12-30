@@ -1,4 +1,4 @@
-import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, OrderStatus, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, BatchInventoryMovementInput, BatchInventoryMovementResponse, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
+import { Role, User, Branch, BranchSummaryMetrics, BranchesSummaryOverview, BestSellingItem, ReportOverviewPeriod, ReportTopDishesResponse, ReportOverviewResponse, ReportMonthlySalesResponse, ReportDashboardResponse, SystemReportTargetKey, SystemReportTargets, ReportIndicator, CreateReportIndicatorInput, UpdateReportIndicatorInput, ReportIndicatorsResponse, FinancialSummaryRow, FinancialSummaryResponse, CreateBranchInput, UpdateBranchInput, MenuItem, InventoryItem, CreateInventoryItemInput, UpdateInventoryItemInput, CreateOrderInput, Order, OrderReceipt, OrderStatus, GrabFoodConfig, UpdateGrabFoodConfigInput, GrabFoodWebhookLogItem, SimulateGrabOrderInput, GrabFoodWebhookResponse, CalendarEvent, Employee, EmployeeAttendance, AttendanceApprovalStatus, AttendanceSummary, UpdateAttendanceInput, EmployeePayroll, CalculatePayrollInput, UpdatePayrollInput, AttendanceStatus, CashbookListResponse, CashbookType, CreateCashbookEntryInput, CashbookEntry, CreateInventoryStockInInput, CreateInventoryStockOutInput, BatchInventoryMovementInput, BatchInventoryMovementResponse, InventoryTransactionSummaryResponse, InventoryTransactionsResponse } from "@/type/interface";
 import type { AiParseInventoryResult } from "@/lib/inventoryAiParser";
 import { removeDiacritics } from "@/lib/inventoryAiParser";
 import type { AiParseCashbookResult } from "@/lib/cashbookAiParser";
@@ -27,6 +27,14 @@ export const API_ENDPOINTS = {
         CREATE: "/api/orders",
         UPDATE_STATUS: (id: string) => `/api/orders/${id}/status`,
         RECEIPT: (id: string) => `/api/orders/${id}/receipt`,
+    },
+    GRABFOOD: {
+        CONFIG: "/api/integrations/grabfood/config",
+        REGENERATE_TOKEN: "/api/integrations/grabfood/regenerate-token",
+        LOGS: "/api/integrations/grabfood/logs",
+        SIMULATE: "/api/integrations/grabfood/simulate",
+        WEBHOOK: "/api/integrations/grabfood/webhook",
+        WEBHOOK_BY_TOKEN: (token: string) => `/api/integrations/grabfood/webhook/${token}`,
     },
     INVENTORY: {
         LIST: "/api/inventory",
@@ -2399,12 +2407,16 @@ export const apiClient = {
         },
     },
     orders: {
-        async getOrders(period: OrderPeriod = "today", branchId?: string) {
+        async getOrders(period: OrderPeriod = "today", branchId?: string, forceFresh: boolean = false) {
             const search = new URLSearchParams();
             search.append("period", period);
             const activeBranch = getActiveBranchId(branchId);
             if (activeBranch) search.append("branchId", activeBranch);
-            return fetchWithAuth<Order[]>(`${API_ENDPOINTS.ORDERS.LIST}?${search.toString()}`);
+            const url = `${API_ENDPOINTS.ORDERS.LIST}?${search.toString()}`;
+            if (forceFresh) {
+                invalidateCacheByPrefix(API_ENDPOINTS.ORDERS.LIST);
+            }
+            return fetchWithAuth<Order[]>(url);
         },
         async getOrdersBetween(from: string, to: string, branchId?: string) {
             const params = new URLSearchParams({ from, to });
@@ -2439,6 +2451,165 @@ export const apiClient = {
         },
         async getReceipt(id: string) {
             return fetchWithAuth<OrderReceipt>(API_ENDPOINTS.ORDERS.RECEIPT(id));
+        },
+    },
+    grabfood: {
+        getWebhookUrl(token?: string | null) {
+            const base = API_BASE_URL || (typeof window !== "undefined" ? window.location.origin : "");
+            return token
+                ? `${base}${API_ENDPOINTS.GRABFOOD.WEBHOOK_BY_TOKEN(token)}`
+                : `${base}${API_ENDPOINTS.GRABFOOD.WEBHOOK}`;
+        },
+        async getConfig(branchId?: string): Promise<ApiResponse<GrabFoodConfig>> {
+            invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.CONFIG);
+            const res = await fetchWithAuth<GrabFoodConfig>(
+                withBranchQuery(API_ENDPOINTS.GRABFOOD.CONFIG, branchId)
+            );
+            if (!res.success && res.status === 404) {
+                const resolvedBranch = getActiveBranchId(branchId) || "default";
+                let localCfg: Partial<GrabFoodConfig> = {};
+                if (typeof window !== "undefined") {
+                    try {
+                        const raw = localStorage.getItem(`bunchubeo_grabfood_cfg_${resolvedBranch}`);
+                        if (raw) localCfg = JSON.parse(raw);
+                    } catch {}
+                }
+                return {
+                    success: true,
+                    data: {
+                        branchId: resolvedBranch,
+                        enabled: localCfg.enabled ?? true,
+                        merchantId: localCfg.merchantId ?? null,
+                        clientId: localCfg.clientId ?? null,
+                        hasClientSecret: Boolean(localCfg.hasClientSecret),
+                        webhookToken: localCfg.webhookToken || `gf_pending_${resolvedBranch.slice(0, 8)}`,
+                        defaultStatus: localCfg.defaultStatus || "CONFIRMED",
+                        autoSyncMenu: localCfg.autoSyncMenu ?? true,
+                        totalSyncedOrders: localCfg.totalSyncedOrders ?? 0,
+                        lastOrderAt: localCfg.lastOrderAt ?? null,
+                        updatedAt: new Date().toISOString(),
+                    },
+                };
+            }
+            return res;
+        },
+        async updateConfig(data: UpdateGrabFoodConfigInput, branchId?: string): Promise<ApiResponse<GrabFoodConfig>> {
+            const res = await fetchWithAuth<GrabFoodConfig>(
+                withBranchQuery(API_ENDPOINTS.GRABFOOD.CONFIG, branchId),
+                {
+                    method: "PUT",
+                    body: JSON.stringify(data),
+                }
+            );
+            if (res.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.CONFIG);
+                return res;
+            }
+            if (res.status === 404 && typeof window !== "undefined") {
+                const resolvedBranch = getActiveBranchId(branchId) || "default";
+                const prev = await apiClient.grabfood.getConfig(branchId);
+                const merged: GrabFoodConfig = {
+                    ...(prev.data!),
+                    ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+                    ...(data.merchantId !== undefined ? { merchantId: data.merchantId || null } : {}),
+                    ...(data.clientId !== undefined ? { clientId: data.clientId || null } : {}),
+                    ...(data.clientSecret !== undefined ? { hasClientSecret: Boolean(data.clientSecret) } : {}),
+                    ...(data.defaultStatus !== undefined ? { defaultStatus: data.defaultStatus } : {}),
+                    ...(data.autoSyncMenu !== undefined ? { autoSyncMenu: data.autoSyncMenu } : {}),
+                    updatedAt: new Date().toISOString(),
+                };
+                try {
+                    localStorage.setItem(`bunchubeo_grabfood_cfg_${resolvedBranch}`, JSON.stringify(merged));
+                } catch {}
+                return { success: true, data: merged };
+            }
+            return res;
+        },
+        async regenerateToken(branchId?: string): Promise<ApiResponse<GrabFoodConfig>> {
+            const res = await fetchWithAuth<GrabFoodConfig>(
+                withBranchQuery(API_ENDPOINTS.GRABFOOD.REGENERATE_TOKEN, branchId),
+                { method: "POST" }
+            );
+            if (res.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.CONFIG);
+            }
+            return res;
+        },
+        async getLogs(branchId?: string, limit: number = 20): Promise<ApiResponse<GrabFoodWebhookLogItem[]>> {
+            invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.LOGS);
+            const res = await fetchWithAuth<GrabFoodWebhookLogItem[]>(
+                withBranchQuery(`${API_ENDPOINTS.GRABFOOD.LOGS}?limit=${limit}`, branchId)
+            );
+            if (!res.success && res.status === 404) {
+                return { success: true, data: [] };
+            }
+            return res;
+        },
+        async simulateOrder(input: SimulateGrabOrderInput = {}, branchId?: string): Promise<ApiResponse<GrabFoodWebhookResponse>> {
+            const res = await fetchWithAuth<GrabFoodWebhookResponse>(
+                withBranchQuery(API_ENDPOINTS.GRABFOOD.SIMULATE, branchId),
+                {
+                    method: "POST",
+                    body: JSON.stringify(input),
+                }
+            );
+            if (res.success) {
+                invalidateCacheByPrefix(API_ENDPOINTS.ORDERS.LIST);
+                invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.LOGS);
+                invalidateCacheByPrefix(API_ENDPOINTS.GRABFOOD.CONFIG);
+                return res;
+            }
+
+            // Fallback when remote server is still deploying /api/integrations/grabfood/simulate (404)
+            if (res.status === 404) {
+                const menuRes = await apiClient.menu.getMenu(true, branchId);
+                const activeDishes = menuRes.data ?? [];
+                if (activeDishes.length === 0) {
+                    return {
+                        success: false,
+                        error: "Chi nhánh chưa có món đang mở bán trong Menu để tạo đơn thử.",
+                    };
+                }
+                const picked = activeDishes.slice(0, 2);
+                const shortNum = `GF-${Math.floor(100 + Math.random() * 900)}`;
+                const createRes = await apiClient.orders.createOrder({
+                    ...(branchId ? { branchId } : {}),
+                    table: `GrabFood #${shortNum}`,
+                    orderType: "Giao hàng",
+                    lines: picked.map((d, idx) => ({
+                        menuItemId: d.id,
+                        quantity: idx === 0 ? 2 : 1,
+                    })),
+                    customerCount: 1,
+                    serviceFee: 0,
+                    note: `[GrabFood #${shortNum}] ${input.customerName ? `Khách: ${input.customerName} • ` : ""}${input.note || "Đơn tự động từ GrabFood"}`,
+                });
+                if (!createRes.success || !createRes.data) {
+                    return {
+                        success: false,
+                        error: createRes.error || "Không thể tạo đơn GrabFood giả lập.",
+                    };
+                }
+                let finalOrder = createRes.data;
+                const cfgRes = await apiClient.grabfood.getConfig(branchId);
+                if ((cfgRes.data?.defaultStatus ?? "CONFIRMED") === "CONFIRMED") {
+                    const confirmRes = await apiClient.orders.updateStatus(finalOrder.id, "CONFIRMED");
+                    if (confirmRes.success && confirmRes.data) {
+                        finalOrder = confirmRes.data;
+                    }
+                }
+                invalidateCacheByPrefix(API_ENDPOINTS.ORDERS.LIST);
+                return {
+                    success: true,
+                    data: {
+                        status: "CREATED",
+                        duplicate: false,
+                        order: finalOrder,
+                    },
+                };
+            }
+
+            return res;
         },
     },
     cashbook: {

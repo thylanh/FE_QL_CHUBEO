@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiClient, API_ENDPOINTS, withBranchQuery, type OrderPeriod } from "@/lib/apiConfig";
 import { useAuth } from "@/context/AuthContext";
 import { useBranch } from "@/context/BranchContext";
 import ActiveBranchBanner from "@/components/branch/ActiveBranchBanner";
+import GrabFoodIntegrationModal from "@/components/order/GrabFoodIntegrationModal";
 import { Order, OrderReceipt, OrderStatus } from "@/type/interface";
 
 type StatusFilter = "ALL" | OrderStatus;
@@ -76,6 +77,44 @@ function StatusDot({ status }: { status: OrderStatus }) {
   return <span className={`h-2 w-2 rounded-full ${colors[status]}`} />;
 }
 
+function isGrabFoodOrder(order: Order): boolean {
+  return (
+    order.code?.toUpperCase().startsWith("GF-") ||
+    order.createdBy?.toLowerCase() === "grabfood" ||
+    order.table?.toLowerCase().includes("grabfood") ||
+    Boolean(order.note?.includes("[GrabFood"))
+  );
+}
+
+function playNewOrderChime() {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const playTone = (freq: number, start: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime + start);
+      gain.gain.exponentialRampToValueAtTime(
+        0.001,
+        ctx.currentTime + start + duration
+      );
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + start);
+      osc.stop(ctx.currentTime + start + duration);
+    };
+    playTone(660, 0, 0.14);
+    playTone(880, 0.15, 0.22);
+  } catch {}
+}
+
 export default function OrderManagement() {
   const { user } = useAuth();
   const { currentBranchId } = useBranch();
@@ -94,29 +133,65 @@ export default function OrderManagement() {
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
   const [loadingReceipt, setLoadingReceipt] = useState<string | null>(null);
   const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [isGrabModalOpen, setIsGrabModalOpen] = useState(false);
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState(true);
+  const [liveToast, setLiveToast] = useState<string | null>(null);
+  const knownOrderIdsRef = useRef<Set<string> | null>(null);
   const pageSize = 8;
   const cancelOrder = orders.find((order) => order.id === cancelOrderId);
 
-  const loadOrders = useCallback(async (period: OrderPeriod) => {
-    const cached = apiClient.getCached<Order[]>(
-      withBranchQuery(`${API_ENDPOINTS.ORDERS.LIST}?period=${period}`, currentBranchId)
-    );
-    if (cached) {
-      setOrders(cached);
-      setIsLoading(false);
-    } else {
-      setIsLoading(true);
+  const showLiveToast = useCallback((msg: string) => {
+    setLiveToast(msg);
+    window.setTimeout(() => {
+      setLiveToast((curr) => (curr === msg ? null : curr));
+    }, 6000);
+  }, []);
+
+  const loadOrders = useCallback(async (period: OrderPeriod, silentPoll: boolean = false) => {
+    if (!silentPoll) {
+      const cached = apiClient.getCached<Order[]>(
+        withBranchQuery(`${API_ENDPOINTS.ORDERS.LIST}?period=${period}`, currentBranchId)
+      );
+      if (cached) {
+        setOrders(cached);
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+      }
+      setError(null);
     }
-    setError(null);
     try {
-      const response = await apiClient.orders.getOrders(period, currentBranchId);
+      const response = await apiClient.orders.getOrders(period, currentBranchId, silentPoll);
       if (response.success && response.data) {
-        setOrders(response.data);
-      } else if (!cached) {
+        const sortedData = [...response.data].sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+
+        if (knownOrderIdsRef.current !== null && silentPoll) {
+          const newlyArrived = sortedData.filter(
+            (o) => !knownOrderIdsRef.current!.has(o.id)
+          );
+          if (newlyArrived.length > 0) {
+            playNewOrderChime();
+            const firstGrab = newlyArrived.find(isGrabFoodOrder);
+            if (firstGrab) {
+              showLiveToast(
+                `🛵 Đơn GrabFood mới #${firstGrab.code} vừa tự động lên đơn (${statusLabels[firstGrab.status]})!`
+              );
+            } else {
+              showLiveToast(
+                `🔔 Có ${newlyArrived.length} đơn hàng mới (#${newlyArrived[0].code})!`
+              );
+            }
+          }
+        }
+        knownOrderIdsRef.current = new Set(sortedData.map((o) => o.id));
+        setOrders(sortedData);
+      } else if (!silentPoll) {
         setError(response.error || "Không thể tải danh sách đơn hàng.");
       }
     } catch (loadError) {
-      if (!cached) {
+      if (!silentPoll) {
         setError(
           loadError instanceof Error
             ? loadError.message
@@ -124,13 +199,26 @@ export default function OrderManagement() {
         );
       }
     } finally {
-      setIsLoading(false);
+      if (!silentPoll) {
+        setIsLoading(false);
+      }
     }
-  }, [currentBranchId]);
+  }, [currentBranchId, showLiveToast]);
 
   useEffect(() => {
-    void loadOrders(toOrderPeriod(dateFilter));
+    knownOrderIdsRef.current = null;
+    void loadOrders(toOrderPeriod(dateFilter), false);
   }, [dateFilter, loadOrders]);
+
+  useEffect(() => {
+    if (!liveSyncEnabled) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadOrders(toOrderPeriod(dateFilter), true);
+      }
+    }, 8000);
+    return () => window.clearInterval(interval);
+  }, [dateFilter, liveSyncEnabled, loadOrders]);
 
   const filteredOrders = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase("vi");
@@ -248,6 +336,21 @@ export default function OrderManagement() {
   return (
     <div className="space-y-6">
       <ActiveBranchBanner scopeLabel="Đơn hàng đang hiển thị" />
+      {liveToast && (
+        <div
+          role="status"
+          className="fixed bottom-6 right-6 z-50 flex items-center gap-3 rounded-2xl bg-[#00B14F] px-4 py-3 text-sm font-bold text-white shadow-xl"
+        >
+          <span>{liveToast}</span>
+          <button
+            type="button"
+            onClick={() => setLiveToast(null)}
+            className="rounded-lg bg-white/20 px-2 py-0.5 text-xs hover:bg-white/30"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Tổng đơn hàng" value={counts.all.toLocaleString("vi-VN")} detail="Trong khoảng thời gian đã chọn" tone="amber" icon="orders" />
         <MetricCard label="Chờ xác nhận" value={counts.pending.toLocaleString("vi-VN")} detail="Cần được xử lý sớm" tone="blue" icon="pending" />
@@ -303,7 +406,7 @@ export default function OrderManagement() {
               <option value="month">Tháng này</option>
             </select>
             <button
-              onClick={() => void loadOrders(toOrderPeriod(dateFilter))}
+              onClick={() => void loadOrders(toOrderPeriod(dateFilter), true)}
               disabled={isLoading}
               aria-label="Làm mới danh sách đơn hàng"
               className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-gray-200 text-gray-500 transition hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
@@ -311,7 +414,55 @@ export default function OrderManagement() {
               <svg aria-hidden="true" className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} viewBox="0 0 24 24" fill="none"><path d="M20 7v5h-5M4 17v-5h5m10-3A7 7 0 0 0 6.2 7L4 9m16 6-2.2 2A7 7 0 0 1 5 15" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLiveSyncEnabled((v) => !v)}
+              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-3 text-xs font-semibold transition ${
+                liveSyncEnabled
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+                  : "border-gray-200 bg-white text-gray-500 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-400"
+              }`}
+              title="Tự động kiểm tra và hiển thị đơn GrabFood mới mỗi 8 giây"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  liveSyncEnabled ? "animate-pulse bg-emerald-500" : "bg-gray-400"
+                }`}
+              />
+              {liveSyncEnabled ? "Tự động nhận đơn: BẬT" : "Tự động nhận đơn: TẮT"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsGrabModalOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#00B14F] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-600"
+            >
+              <span aria-hidden="true">🛵</span>
+              Kết nối GrabFood
+            </button>
+          </div>
         </div>
+
+        <GrabFoodIntegrationModal
+          isOpen={isGrabModalOpen}
+          onClose={() => setIsGrabModalOpen(false)}
+          branchId={currentBranchId}
+          canEditConfig={canUpdateStatus}
+          onOrderSimulated={(createdOrder, msg) => {
+            playNewOrderChime();
+            showLiveToast(`🛵 ${msg}`);
+            if (createdOrder) {
+              knownOrderIdsRef.current?.add(createdOrder.id);
+              setOrders((prev) =>
+                prev.some((o) => o.id === createdOrder.id)
+                  ? prev
+                  : [createdOrder, ...prev]
+              );
+            } else {
+              void loadOrders(toOrderPeriod(dateFilter), true);
+            }
+          }}
+        />
 
         {error && (
           <div role="alert" className="mx-5 mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 sm:mx-6">
@@ -628,7 +779,14 @@ function OrderRows({
       <tr className="group transition hover:bg-amber-50/30 dark:hover:bg-white/[0.025]">
         <td className="px-6 py-4">
           <button onClick={onToggle} className="text-left">
-            <span className="font-bold text-gray-900 transition group-hover:text-amber-700 dark:text-white dark:group-hover:text-amber-400">#{order.code}</span>
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              <span className="font-bold text-gray-900 transition group-hover:text-amber-700 dark:text-white dark:group-hover:text-amber-400">#{order.code}</span>
+              {isGrabFoodOrder(order) && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#00B14F]/10 px-2 py-0.5 text-[10px] font-bold text-[#00B14F] ring-1 ring-inset ring-[#00B14F]/25 dark:bg-[#00B14F]/20 dark:text-emerald-300">
+                  🛵 GrabFood
+                </span>
+              )}
+            </span>
             <span className="mt-1 block text-xs text-gray-400">
               {order.orderType}
               {(order.branchName || order.branchId) ? ` · ${order.branchName || order.branchId}` : ""}
