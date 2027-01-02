@@ -125,6 +125,13 @@ export default function RecentOrders({ orders, isLoading = false, error = null }
                           🛵 GrabFood
                         </span>
                       )}
+                      {(order.code?.toUpperCase().startsWith("SPF-") ||
+                        order.createdBy?.toLowerCase() === "shopeefood" ||
+                        order.table?.toLowerCase().includes("shopeefood")) && (
+                        <span className="rounded-full bg-[#EE4D2D]/15 px-2 py-0.5 text-[10px] font-bold text-[#EE4D2D] dark:text-orange-300">
+                          🧡 ShopeeFood
+                        </span>
+                      )}
                     </span>
                     <span className="text-gray-800 font-medium text-theme-xs dark:text-white/90">
                       {order.orderType === "Tại quán" ? order.table : order.orderType}

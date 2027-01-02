@@ -536,6 +536,7 @@ export interface CreateOrderInput {
 }
 
 export type GrabFoodDefaultStatus = "CONFIRMED" | "PENDING";
+export type DeliveryPlatform = "GRABFOOD" | "SHOPEEFOOD";
 
 export interface GrabFoodConfig {
   branchId: string;
@@ -544,9 +545,18 @@ export interface GrabFoodConfig {
   clientId: string | null;
   hasClientSecret: boolean;
   webhookToken: string;
+  commissionRate: number;
+  taxRate: number;
+  shopeeEnabled: boolean;
+  shopeeMerchantId: string | null;
+  shopeeWebhookToken: string;
+  shopeeCommissionRate: number;
+  shopeeTaxRate: number;
   defaultStatus: GrabFoodDefaultStatus;
   autoSyncMenu: boolean;
   totalSyncedOrders: number;
+  grabSyncedOrders?: number;
+  shopeeSyncedOrders?: number;
   lastOrderAt: string | null;
   updatedAt: string;
 }
@@ -556,26 +566,37 @@ export interface UpdateGrabFoodConfigInput {
   merchantId?: string | null;
   clientId?: string | null;
   clientSecret?: string | null;
+  commissionRate?: number;
+  taxRate?: number;
+  shopeeEnabled?: boolean;
+  shopeeMerchantId?: string | null;
+  shopeeCommissionRate?: number;
+  shopeeTaxRate?: number;
   defaultStatus?: GrabFoodDefaultStatus;
-  autoSyncMenu?: boolean;
 }
 
 export interface GrabFoodWebhookLogItem {
   id: string;
   branchId: string;
+  platform?: DeliveryPlatform;
   externalOrderId: string;
   orderId: string | null;
   orderCode: string | null;
   source: string;
   status: string;
+  grossTotal?: number | null;
+  netTotal?: number | null;
   errorMessage: string | null;
   createdAt: string;
 }
 
 export interface SimulateGrabOrderInput {
+  platform?: DeliveryPlatform;
   customerName?: string;
   note?: string;
   rawNotificationText?: string;
+  merchantDiscount?: number;
+  reportedTotal?: number;
   items?: Array<{
     name: string;
     quantity: number;
@@ -583,9 +604,52 @@ export interface SimulateGrabOrderInput {
   }>;
 }
 
+export interface AiParsedDeliveryOrderPreview {
+  engine: "gemini" | "ocr-parser";
+  platform: DeliveryPlatform;
+  shortCode: string;
+  externalOrderId: string;
+  grossSubtotal: number;
+  merchantDiscount: number;
+  grossAfterDiscount: number;
+  commissionRate: number;
+  taxRate: number;
+  totalDeductionPercent: number;
+  netPayout: number;
+  note: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    price: number;
+  }>;
+}
+
+export interface CreatePreviewDeliveryOrderInput {
+  platform: DeliveryPlatform;
+  shortCode?: string;
+  externalOrderId?: string;
+  grossSubtotal?: number;
+  merchantDiscount?: number;
+  grossAfterDiscount: number;
+  commissionRate?: number;
+  taxRate?: number;
+  note?: string;
+  items: Array<{
+    name: string;
+    quantity: number;
+    price: number;
+  }>;
+}
+
 export interface GrabFoodWebhookResponse {
   status: "CREATED" | "UPDATED" | "DUPLICATE" | "IGNORED";
   duplicate: boolean;
+  platform?: DeliveryPlatform;
+  grossTotal?: number;
+  netTotal?: number;
+  commissionRate?: number;
+  taxRate?: number;
+  totalDeductionPercent?: number;
   order?: Order;
   message?: string;
 }

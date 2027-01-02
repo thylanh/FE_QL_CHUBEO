@@ -77,13 +77,26 @@ function StatusDot({ status }: { status: OrderStatus }) {
   return <span className={`h-2 w-2 rounded-full ${colors[status]}`} />;
 }
 
-function isGrabFoodOrder(order: Order): boolean {
-  return (
+function getDeliveryOrderChannel(
+  order: Order
+): "GRABFOOD" | "SHOPEEFOOD" | null {
+  if (
+    order.code?.toUpperCase().startsWith("SPF-") ||
+    order.createdBy?.toLowerCase() === "shopeefood" ||
+    order.table?.toLowerCase().includes("shopeefood") ||
+    Boolean(order.note?.includes("[ShopeeFood"))
+  ) {
+    return "SHOPEEFOOD";
+  }
+  if (
     order.code?.toUpperCase().startsWith("GF-") ||
     order.createdBy?.toLowerCase() === "grabfood" ||
     order.table?.toLowerCase().includes("grabfood") ||
     Boolean(order.note?.includes("[GrabFood"))
-  );
+  ) {
+    return "GRABFOOD";
+  }
+  return null;
 }
 
 function playNewOrderChime() {
@@ -173,10 +186,14 @@ export default function OrderManagement() {
           );
           if (newlyArrived.length > 0) {
             playNewOrderChime();
-            const firstGrab = newlyArrived.find(isGrabFoodOrder);
-            if (firstGrab) {
+            const firstAppOrder = newlyArrived.find((o) =>
+              Boolean(getDeliveryOrderChannel(o))
+            );
+            if (firstAppOrder) {
+              const ch = getDeliveryOrderChannel(firstAppOrder);
+              const label = ch === "SHOPEEFOOD" ? "🧡 ShopeeFood" : "🛵 GrabFood";
               showLiveToast(
-                `🛵 Đơn GrabFood mới #${firstGrab.code} vừa tự động lên đơn (${statusLabels[firstGrab.status]})!`
+                `${label} mới #${firstAppOrder.code} vừa tự động lên đơn (${currency(firstAppOrder.total)} nhận về)!`
               );
             } else {
               showLiveToast(
@@ -435,10 +452,10 @@ export default function OrderManagement() {
             <button
               type="button"
               onClick={() => setIsGrabModalOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#00B14F] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-600"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-gradient-to-r from-[#00B14F] to-[#EE4D2D] px-3.5 text-xs font-bold text-white shadow-xs transition hover:opacity-95"
             >
               <span aria-hidden="true">🛵</span>
-              Kết nối GrabFood
+              GrabFood &amp; ShopeeFood
             </button>
           </div>
         </div>
@@ -781,9 +798,14 @@ function OrderRows({
           <button onClick={onToggle} className="text-left">
             <span className="inline-flex flex-wrap items-center gap-1.5">
               <span className="font-bold text-gray-900 transition group-hover:text-amber-700 dark:text-white dark:group-hover:text-amber-400">#{order.code}</span>
-              {isGrabFoodOrder(order) && (
+              {getDeliveryOrderChannel(order) === "GRABFOOD" && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#00B14F]/10 px-2 py-0.5 text-[10px] font-bold text-[#00B14F] ring-1 ring-inset ring-[#00B14F]/25 dark:bg-[#00B14F]/20 dark:text-emerald-300">
                   🛵 GrabFood
+                </span>
+              )}
+              {getDeliveryOrderChannel(order) === "SHOPEEFOOD" && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#EE4D2D]/10 px-2 py-0.5 text-[10px] font-bold text-[#EE4D2D] ring-1 ring-inset ring-[#EE4D2D]/25 dark:bg-[#EE4D2D]/20 dark:text-orange-300">
+                  🧡 ShopeeFood
                 </span>
               )}
             </span>
