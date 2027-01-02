@@ -298,15 +298,7 @@ export default function GrabFoodIntegrationModal({
     "SHOPEEFOOD"
   );
 
-  const bridgeJsonTemplate = JSON.stringify(
-    {
-      title: "{not_title}",
-      text: "{not_text}",
-      app: "{not_app_name}",
-    },
-    null,
-    2
-  );
+  const bridgeJsonTemplate = `{not_app_name}\n{not_title}\n{not_text}\n{not_big_text}`;
 
   const copyText = async (value: string, key: string) => {
     try {
@@ -945,20 +937,25 @@ export default function GrabFoodIntegrationModal({
               <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-xs dark:bg-gray-900/70">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-gray-800 dark:text-gray-200">
-                    Mẫu JSON MacroDroid (dùng chung GrabMerchant &amp; Shopee
-                    Partner)
+                    Nội dung Nội dung (Body) MacroDroid — Không sợ lỗi dấu ngoặc
                   </span>
                   <button
                     type="button"
                     onClick={() => void copyText(bridgeJsonTemplate, "json")}
                     className="rounded-lg border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
                   >
-                    {copiedField === "json" ? "✓ Đã copy" : "Copy JSON"}
+                    {copiedField === "json" ? "✓ Đã copy" : "Copy mẫu"}
                   </button>
                 </div>
                 <pre className="overflow-x-auto rounded-lg bg-gray-900 p-2 font-mono text-[11px] text-emerald-300">
                   {bridgeJsonTemplate}
                 </pre>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Chọn <strong>POST</strong> (hoặc GET đều nhận), Thời gian chờ{" "}
+                  <strong>60 giây</strong>, Loại nội dung để mặc định{" "}
+                  <code>text/plain</code> hay <code>application/json</code> đều
+                  được.
+                </p>
               </div>
             </div>
 
@@ -1423,7 +1420,9 @@ export default function GrabFoodIntegrationModal({
                                 ? "Bỏ qua đơn trùng"
                                 : log.status === "UPDATED"
                                   ? "Cập nhật trạng thái"
-                                  : log.errorMessage || "Lỗi"}
+                                  : log.status === "IGNORED"
+                                    ? log.errorMessage || "Thông báo phụ (đã bỏ qua)"
+                                    : log.errorMessage || "Lỗi"}
                           </span>
                         </td>
                       </tr>
